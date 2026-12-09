@@ -1,47 +1,56 @@
-# Python
+# ---- Python ----
 __pycache__/
-*.py[cod]
+*.pyc
 .pytest_cache/
 
-# Secrets
+# ---- Secrets ----
 .env
-.env.*
-!.env.example
 
-# Virtual environments
+# ---- Environment / editor ----
 .venv/
 venv/
-
-# Runtime data and private backups
-backups/
-data/cache/
-data/*.sqlite3*
-logs/
-
-# Editor
 .vscode/
 .idea/
 .DS_Store
 
-# Generated reports
+# ---- Runtime state (regenerable) ----
+data/cache/
+data/*.sqlite3*
+logs/
+
+# ---- Generated reports ----
+# reports/trades/ IS tracked — it is the only historical trade record.
 reports/backtests/
 reports/full_code_dump.txt
 bt_*.txt
 
-# Charts and exports
+# ---- Charts / exports ----
 *.png
 winner_charts/
 winner_charts_mtf/
 tools/winners_overlay.pine
 
-# Reference and dead code
+# ---- Reference & dead code ----
 _attic/
 research/market_data/
+
+
+
 data/jforex_export/
 
-# Local patch safety backups
+# ---- Local patch safety backups ----
 _trading_bot_update_backups/
 apply_trading_bot_update.ps1
 
-# Historical backtest index
-reports/backtest_index.csv
+# ---- Private runtime and deployment backups ----
+backups/
+*.sqlite3*
+*.sqlite3-wal
+*.sqlite3-shm
+
+# ---- Downloaded VPS archives ----
+foj-vps-source-*.tar.gz
+
+# ---- Environment files ----
+.env.*
+!.env.example
