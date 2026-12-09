@@ -1,0 +1,22 @@
+[Unit]
+Description=FOJ Trading Bot V2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=foj
+WorkingDirectory=PROJECT_DIR
+EnvironmentFile=PROJECT_DIR/.env
+ExecStart=PROJECT_DIR/.venv/bin/python PROJECT_DIR/main.py
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGINT
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=PROJECT_DIR
+
+[Install]
+WantedBy=multi-user.target

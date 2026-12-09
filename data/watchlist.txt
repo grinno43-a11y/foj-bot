@@ -1,0 +1,36 @@
+# FOJ Watchlist — EMPTY BY DEFAULT.
+# Managed by /addpair, /removepair and the AI instrument tools.
+# One symbol per line. '#' lines are ignored. Survives restarts.
+# Anything your MT5 terminal lists can be added, e.g.:
+#   /addpair EURUSD   /addpair gold   /addpair ustec
+EURUSD
+GBPUSD
+USDJPY
+AUDUSD
+USDCAD
+NZDUSD
+USDCHF
+EURJPY
+GBPJPY
+AUDJPY
+NZDJPY
+EURAUD
+EURCAD
+EURCHF
+GBPAUD
+GBPCAD
+GBPCHF
+AUDCAD
+AUDCHF
+NZDCAD
+NZDCHF
+EURNZD
+GBPNZD
+CADCHF
+CADJPY
+CHFJPY
+EURGBP
+AUDNZD
+BTCUSD
+USOIL
+GER40

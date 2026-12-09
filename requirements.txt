@@ -1,0 +1,22 @@
+# ============================================================
+# FOJ Trading Bot — runtime dependencies
+# ============================================================
+# MetaTrader5 ships WINDOWS-ONLY wheels. An unmarked requirement makes
+# `pip install -r requirements.txt` fail outright on Ubuntu droplets
+# ("Could not find a version that satisfies the requirement MetaTrader5").
+# The import is lazy (data/market_data._make_provider only loads it when
+# FOJ_DATA_PROVIDER=mt5), so Linux/Dukascopy needs nothing here.
+MetaTrader5>=5.0.45; sys_platform == "win32"
+pandas>=2.0.0
+numpy>=1.24.0
+python-dotenv>=1.0.0
+python-telegram-bot>=21.0
+mplfinance>=0.12.10b0
+matplotlib>=3.7.0
+requests>=2.31.0
+pyarrow>=14.0.0
+openai>=1.12.0
+# Test runner. Was never declared, so `pytest -q` only worked on machines
+# where it happened to be installed already.
+pytest>=7.0.0
+rpyc>=6.0.0
