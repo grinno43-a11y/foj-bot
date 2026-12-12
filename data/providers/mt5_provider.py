@@ -155,13 +155,20 @@ class MT5Provider(DataProvider):
 
         tf = _TIMEFRAME_MAP[timeframe]
 
+        if (start_date is None) != (end_date is None):
+            raise ValueError("start_date and end_date must be supplied together")
+
         if start_date is not None and end_date is not None:
+            # MT5 bar epochs are UTC. Naive inputs are interpreted as UTC;
+            # aware inputs are converted to UTC before removing tzinfo for MT5.
             s = pd.Timestamp(start_date)
             e = pd.Timestamp(end_date)
-            if s.tz is not None:
-                s = s.tz_localize(None)
-            if e.tz is not None:
-                e = e.tz_localize(None)
+            s = s.tz_localize("UTC") if s.tzinfo is None else s.tz_convert("UTC")
+            e = e.tz_localize("UTC") if e.tzinfo is None else e.tz_convert("UTC")
+            if s >= e:
+                raise ValueError("start_date must be earlier than end_date")
+            s = s.tz_localize(None)
+            e = e.tz_localize(None)
             rates = mt5.copy_rates_range(resolved, tf,
                                          s.to_pydatetime(), e.to_pydatetime())
         else:
@@ -179,3 +186,27 @@ class MT5Provider(DataProvider):
         return df[["time", "open", "high", "low", "close", "tick_volume"]].rename(
             columns={"tick_volume": "volume"}
         )
+
+    def get_tick(self, symbol: str) -> dict:
+        """Return the current MT5 tick; never substitute a candle close."""
+        self.initialize()
+        resolved = self.resolve_symbol(symbol)
+        if not mt5.symbol_select(resolved, True):
+            raise RuntimeError(f"Failed to select {resolved}: {mt5.last_error()}")
+        tick = mt5.symbol_info_tick(resolved)
+        if tick is None:
+            raise RuntimeError(f"MT5 returned no current tick for {resolved}: {mt5.last_error()}")
+        time_msc = getattr(tick, "time_msc", None)
+        epoch = (float(time_msc) / 1000.0) if time_msc else float(getattr(tick, "time", 0) or 0)
+        if epoch <= 0:
+            raise RuntimeError(f"MT5 tick for {resolved} has no valid timestamp")
+        stamp = datetime.fromtimestamp(epoch, tz=timezone.utc)
+        return {
+            "symbol": resolved,
+            "bid": float(getattr(tick, "bid", 0.0) or 0.0),
+            "ask": float(getattr(tick, "ask", 0.0) or 0.0),
+            "last": float(getattr(tick, "last", 0.0) or 0.0),
+            "volume": float(getattr(tick, "volume", 0.0) or 0.0),
+            "time": stamp.isoformat(),
+            "time_msc": int(time_msc) if time_msc else None,
+        }

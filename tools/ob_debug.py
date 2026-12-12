@@ -1,5 +1,6 @@
 """
 tools/ob_debug.py
+
 Structural audit for the FOJ H4 order-block engine.
 
 Usage:
@@ -26,7 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data.market_data import initialize_data, get_candles, shutdown_data
+from data.market_data import initialize_data, get_candles, shutdown_data, _closed_candles
 from strategy.order_blocks import OBDirection
 from strategy.ob_factory import OB_ENGINES, get_ob_scanner, resolve_engine_name
 
@@ -44,7 +45,7 @@ def main():
 
     initialize_data()
     try:
-        h4 = get_candles(symbol, "H4", args.bars).reset_index(drop=True)
+        h4 = _closed_candles(get_candles(symbol, "H4", args.bars), "H4").reset_index(drop=True)
     finally:
         shutdown_data()
 
@@ -105,6 +106,7 @@ def main():
     print("\n" + "=" * 140)
     print(f"{'#':<3} {'Dir':<5} {'Type':<4} {'Pivot#':<7} {'PivotPx':<10} {'POI#':<5} {'POI Low':<10} {'POI High':<10} {'Confirm#':<9} {'Mitig#':<7} {'Invalid#':<9} {'Status':<12}")
     print("=" * 140)
+
     for k, ob in enumerate(obs):
         d = "BULL" if ob.direction == OBDirection.BULLISH else "BEAR"
         print(

@@ -31,10 +31,11 @@ def _safe(value, fallback="—"):
 
 
 def _time(value):
-    """Display stored ISO timestamps without pretending to know local timezone."""
+    """Display stored UTC timestamps in the FOJ user-facing timezone."""
     if not value:
         return "—"
-    return html.escape(str(value).replace("T", " ").replace("+00:00", " UTC").replace("Z", " UTC"))
+    from utils.time import format_display_time
+    return html.escape(format_display_time(value))
 
 
 def _price(value):

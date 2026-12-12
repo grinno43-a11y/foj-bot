@@ -1,14 +1,17 @@
 import asyncio
 import html
 import uuid
+
 from telegram import Update
 from telegram.ext import ContextTypes
 from telegram.error import TimedOut, NetworkError, BadRequest
+
 import strategy.config as cfg
 import bot.state as state
 import data.symbol_catalog as catalog
 import data.watchlist_manager as wl
 from bot.utils import safe_send, safe_edit, utc_now, format_time
+from utils.time import format_display_time
 from bot.keyboards import cancel_keyboard, selection_keyboard, selection_text
 from bot import navigation
 from bot.scanner import begin_scan, finish_scan, cancel_scan, execute_subset_scan, _run_scan, signal_key, commit_single_scan, commit_full_scan
@@ -91,8 +94,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     role = role_for_user(update.effective_user.id if update.effective_user else None)
     if role == "none":
         await update.effective_message.reply_text(
-            "🔒 <b>Welcome to FOJ Signals</b>\n\nThis account does not have an active subscription.\n"
-            "Contact the administrator to activate access.\n\n"
+            "🔒 <b>Welcome to FOJ Signals</b>\nThis account does not have an active subscription.\n"
+            "Contact the administrator to activate access.\n"
             f"Telegram ID: <code>{update.effective_user.id}</code>", parse_mode="HTML")
         return
     admin = is_admin(update.effective_user.id)
@@ -110,6 +113,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("🌡 Market regime", callback_data="home:regime"), InlineKeyboardButton("🏅 Signal quality", callback_data="home:quality")],
         [InlineKeyboardButton("🔔 Alert settings", callback_data="home:alerts"), InlineKeyboardButton("📋 Watchlist", callback_data="home:watchlist")],
         [InlineKeyboardButton("🕒 Last scan", callback_data="home:lastscan"), InlineKeyboardButton("🌐 Instruments", callback_data="home:instruments")],
+        [InlineKeyboardButton("🌐 Timezone", callback_data="home:timezone")],
     ]
     if admin:
         rows.extend([[InlineKeyboardButton("➕ Add instrument", callback_data="home:add"), InlineKeyboardButton("➖ Remove instrument", callback_data="home:remove")],
@@ -171,7 +175,7 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📡 <b>MT5 Provider:</b> {mt5_status}\n"
         f"⚙️ <b>Scan State:</b> {scan_desc}\n"
         f"⏱ <b>Uptime:</b> {hours}h {minutes}m {seconds}s\n"
-        f"🕒 <b>Last Scan:</b> {state.LAST_SCAN_TIME}\n"
+        f"🕒 <b>Last Scan:</b> {format_display_time(state.LAST_SCAN_TIME)}\n"
         f"📈 <b>Active Setups:</b> {len(state.ACTIVE_SIGNALS)}\n"
         f"📡 <b>Watchlist:</b> {len(cfg.ALL_PAIRS)} assets\n"
         f"🌐 <b>Universe:</b> {catalog.total_instruments()} instruments\n"
@@ -183,21 +187,21 @@ async def status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if store is not None:
             health = store.delivery_health()
             counts = health["counts"]
-            text += ("\n\n<b>NOTIFICATION DELIVERY</b>\n"
+            text += ("\n<b>NOTIFICATION DELIVERY</b>\n"
                      f"Pending: <code>{counts.get('pending', 0)}</code>\n"
                      f"Sent: <code>{counts.get('sent', 0)}</code>\n"
                      f"Failed: <code>{counts.get('failed', 0)}</code>\n"
                      f"Cancelled: <code>{counts.get('cancelled', 0)}</code>\n"
-                     f"Last delivery: <code>{health.get('last_sent_at') or 'Never'}</code>\n"
-                     f"Outbox worker: <code>{health.get('last_worker_heartbeat') or 'No heartbeat yet'}</code>\n"
-                     f"Oldest pending: <code>{health.get('oldest_pending_at') or 'None'}</code>")
+                     f"Last delivery: <code>{format_display_time(health.get('last_sent_at')) if health.get('last_sent_at') else 'Never'}</code>\n"
+                     f"Outbox worker: <code>{format_display_time(health.get('last_worker_heartbeat')) if health.get('last_worker_heartbeat') else 'No heartbeat yet'}</code>\n"
+                     f"Oldest pending: <code>{format_display_time(health.get('oldest_pending_at')) if health.get('oldest_pending_at') else 'None'}</code>")
             scan_rows = health.get("last_scans", {})
             if scan_rows:
-                text += "\n\n<b>LAST SCAN BY SYMBOL</b>\n" + "\n".join(
-                    f"<code>{sym}</code> · <code>{stamp}</code>" for sym, stamp in sorted(scan_rows.items())[:12]
+                text += "\n<b>LAST SCAN BY SYMBOL</b>\n" + "\n".join(
+                    f"<code>{sym}</code> · <code>{format_display_time(stamp)}</code>" for sym, stamp in sorted(scan_rows.items())[:12]
                 )
-            await update.effective_message.reply_text(text, parse_mode="HTML")
-            return
+        await update.effective_message.reply_text(text, parse_mode="HTML")
+        return
     except Exception as exc:
         print(f"status notification health unavailable: {exc}")
     await update.effective_message.reply_text(text, parse_mode="HTML")
@@ -299,13 +303,11 @@ async def scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             if scan_state.cancel_event.is_set():
                 was_cancelled = True; break
-
         if was_cancelled:
             await safe_edit(context.bot, chat_id, status_msg.message_id,
-                f"🛑 *SCAN CANCELLED*\nPairs processed: {scanned}/{len(pairs_to_scan)}\n"
-                f"Uncommitted setups: {len(temp_sigs)}\nPrevious active setups have been preserved.")
+                            f"🛑 *SCAN CANCELLED*\nPairs processed: {scanned}/{len(pairs_to_scan)}\n"
+                            f"Uncommitted setups: {len(temp_sigs)}\nPrevious active setups have been preserved.")
             return
-
         commit_full_scan(temp_sigs, temp_keys)
         state.LAST_SCAN_TIME = format_time()
         state.LAST_SCAN_SUMMARY = f"Scanned {scanned}/{len(pairs_to_scan)} pairs. Found {total_sigs} signals. Errors: {len(errors)}."
@@ -333,7 +335,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try: await query.answer()
     except (TimedOut, NetworkError, BadRequest): pass
     data = query.data
-
+    if data.startswith("tz:"):
+        from bot import timezone_cmd
+        await timezone_cmd.handle_callback(update, context)
+        return
     if data.startswith("nav:"):
         parts = data.split(":")
         sid, action = parts[1], parts[2]
@@ -392,7 +397,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             if kind == "browse":
                 text = (f"<b>{item['symbol']}</b>\nInstrument: <code>{item['instrument']}</code>\n"
-                        f"Category: {session['category']}\n\nUse /addpair {item['symbol']} if you are an administrator.")
+                        f"Category: {session['category']}\nUse /addpair {item['symbol']} if you are an administrator.")
                 await safe_edit(context.bot, query.message.chat_id, query.message.message_id, text, parse_mode="HTML")
                 return
             if kind == "add":
@@ -426,7 +431,6 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await safe_edit(context.bot, query.message.chat_id, query.message.message_id, text, reply_markup=markup, parse_mode="HTML")
         return
-
     if data.startswith("adm:"):
         if not is_admin(query.from_user.id):
             await query.answer("Administrator access required.", show_alert=True); return
@@ -465,13 +469,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             record_admin_action(query.from_user.id, "REVOKE_SUBSCRIPTION", target_user_id=uid, success=changed)
             await safe_edit(context.bot, query.message.chat_id, query.message.message_id,
                             f"{'✅ Access revoked' if changed else 'ℹ️ No active customer record'} for <code>{uid}</code>.", parse_mode="HTML", reply_markup=None); return
-
     if data.startswith("prefs:"):
         from bot.lifecycle import get_store
         from bot.preferences_cmd import (
             LABELS, preferences_keyboard, preferences_text,
         )
-
         store = get_store()
         if store is None:
             await safe_edit(
@@ -480,9 +482,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Notification storage is unavailable.",
             )
             return
-
         parts = data.split(":")
-
         if len(parts) == 2 and parts[1] == "close":
             await safe_edit(
                 context.bot, query.message.chat_id,
@@ -491,7 +491,6 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=None,
             )
             return
-
         if len(parts) == 3 and parts[1] == "toggle":
             category = parts[2]
             if category not in LABELS:
@@ -502,13 +501,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=None,
                 )
                 return
-
             user_id = query.from_user.id
             current = store.notification_category_enabled(user_id, category)
             store.set_notification_preference(
                 user_id, category, not current
             )
-
             await safe_edit(
                 context.bot, query.message.chat_id,
                 query.message.message_id,
@@ -516,8 +513,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode="HTML",
                 reply_markup=preferences_keyboard(store, user_id),
             )
-        return
-
+            return
     if data.startswith("alert:"):
         from bot.lifecycle import get_store, subscribe, unsubscribe, alert_chat_ids
         store = get_store()
@@ -529,17 +525,18 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             "🔔 <b>Alerts enabled.</b> You will receive future qualifying lifecycle events.\nUse /setups for the current setup overview.", parse_mode="HTML", reply_markup=None)
             active = store.active_setups()
             if active:
-                from bot.notifier import render_notification
+                from bot.notifier import render_notification, display_zone_for
                 for row in active[:10]:
                     await safe_send(context.bot, query.message.chat_id,
-                                    render_notification(row, row.get("state", "ACTIVE"), "Current setup snapshot at subscription."),
+                                    render_notification(row, row.get("state", "ACTIVE"),
+                                                        "Current setup snapshot at subscription.",
+                                                        zone=display_zone_for(store, query.message.chat_id)),
                                     parse_mode="HTML")
         else:
             unsubscribe(store, query.message.chat_id)
             await safe_edit(context.bot, query.message.chat_id, query.message.message_id,
                             "🔕 <b>Alerts disabled.</b> Pending notifications for this chat have been cancelled.", parse_mode="HTML", reply_markup=None)
         return
-
     if data.startswith("home:"):
         action = data.split(":", 1)[1]
         if action in {"instruments", "add", "remove"}:
@@ -550,6 +547,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if action == "status":
             from types import SimpleNamespace
             await status_cmd(update, SimpleNamespace(args=[]))
+            return
+        if action == "timezone":
+            from types import SimpleNamespace
+            from bot import timezone_cmd
+            await timezone_cmd.timezone_cmd(update, SimpleNamespace(args=[]))
             return
         if action in {"history", "stats", "briefing", "report", "regime", "quality"}:
             from types import SimpleNamespace
@@ -595,7 +597,6 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if action == "audit":
             from bot.admin import audit_cmd
             await audit_cmd(update, context); return
-
     if data.startswith(("sp:", "spall:", "spclear:", "spok:", "spcancel:")):
         parts = data.split(":")
         sel_id = parts[1]
@@ -634,11 +635,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             state.PAIR_SELECTIONS.pop(sel_key, None)
             await safe_edit(context.bot, chat_id, query.message.message_id,
-                f"🔍 *STARTING SUBSET SCAN*\n📡 Selected: {len(requested)} assets",
-                reply_markup=cancel_keyboard(scan_state.scan_id))
+                            f"🔍 *STARTING SUBSET SCAN*\n📡 Selected: {len(requested)} assets",
+                            reply_markup=cancel_keyboard(scan_state.scan_id))
             await execute_subset_scan(context, chat_id, requested, query.message, scan_state)
             return
-
     if data.startswith("cancel:"):
         scan_id = data.split(":", 1)[1]
         active = state.ACTIVE_SCAN
@@ -647,9 +647,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         cancel_scan(active)
         await safe_edit(context.bot, query.message.chat_id, query.message.message_id,
-            "🛑 *SCAN CANCELLED*\nThe current asset is finishing in the background.")
+                        "🛑 *SCAN CANCELLED*\nThe current asset is finishing in the background.")
         return
-
     if data.startswith("scan:"):
         sym = data.split(":", 1)[1]
         if sym not in cfg.ALL_PAIRS: return

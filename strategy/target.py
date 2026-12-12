@@ -48,7 +48,7 @@ def find_target_liquidity(
 
     Bullish signals target the highest eligible H4 swing high above entry.
     Bearish signals target the lowest eligible H4 swing low below entry.
-    H4 swing points are generated with H4_SWING_LOOKBACK (configured as 3).
+    H4 swing points are generated with H4_SWING_LOOKBACK (configured as 8).
     When `before_time` is supplied, only points confirmed strictly before that
     time are eligible; pivot_time alone is not enough to establish availability.
 

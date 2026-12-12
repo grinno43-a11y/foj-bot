@@ -78,7 +78,7 @@ async def quality_cmd(update, context):
                 try:
                     score = float(row["signal_score"])
                     grade = "A" if score >= 80 else "B" if score >= 65 else "C" if score >= 50 else "D"
-                    lines.append(f"\n<b>{_safe(row.get('symbol'))} · {_safe(row.get('direction'))}</b> · {_safe(row.get('state'))}\nScore <b>{score:.0f}/85 · Grade {grade}</b> · Regime {_safe(row.get('market_regime'))} · News {_safe(row.get('news_risk'))}")
+                    lines.append(f"\n<b>{_safe(row.get('symbol'))} · {_safe(row.get('direction'))}</b> · {_safe(row.get('state'))}\nStored raw score <b>{score:.1f}</b> · Grade {grade} · Regime {_safe(row.get('market_regime'))} · News {_safe(row.get('news_risk'))}")
                 except (TypeError, ValueError):
                     continue
             await update.effective_message.reply_text("\n".join(lines)[:3900], parse_mode="HTML")
@@ -99,7 +99,7 @@ async def quality_cmd(update, context):
         direction = getattr(getattr(sig, "direction", None), "value", getattr(sig, "direction", ""))
         lines.append(
             f"\n<b>{_safe(getattr(sig, 'instrument', ''))} · {_safe(direction)}</b>\n"
-            f"Score <b>{ledger['score']:.0f}/{ledger['max_score']:.0f} · Grade {ledger['grade']}</b>\n"
+            f"Score <b>{ledger['score_percent']:.0f}/100 · Grade {ledger['grade']}</b>\n"
             f"R:R <code>1:{float(getattr(sig, 'rr', 0.0)):.2f}</code> · "
             f"Regime <code>{_safe(ledger['regime'])}</code> · News <code>{_safe(ledger['news_risk'])}</code>\n"
             f"OB {ledger['components']['order_block']:.0f} · H1 sweep {ledger['components']['h1_sweep']:.0f} · "

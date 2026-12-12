@@ -575,7 +575,7 @@ delivery. Admin actions are written to a local audit table.
   future product work, not assumed to exist in this release.
 
 ### ADR-034: H4 Swing-Structure Targets
-**Status:** Accepted | **Date:** 2026-12-03
+**Status:** Accepted (lookback value superseded by ADR-045) | **Date:** 2026-12-03
 
 **Context:** The previous target selector used M15 swing structure, which did
 not match the chosen H4 target timeframe for FOJ.
@@ -799,3 +799,60 @@ so users can recognise repeated events.
 * *Negative:* the system cannot guarantee exactly-once Telegram delivery.
   Operational monitoring should distinguish sent, pending and dead-lettered
   events.
+
+### ADR-045: H4 Structure Lookback is 8
+**Status:** Accepted | **Date:** 2026-12-12
+
+**Context:** ADR-034 selects targets from `FractalStructure` on H4 and named
+`H4_SWING_LOOKBACK = 3`. Since ADR-026 that constant drives only the fractal
+structure engine (regime, H4 range, equilibrium, array filter, target
+bounds); H4 OB spotting uses `H4_OB_LOOKBACKS = (3, 4)`. `strategy/config.py`
+now sets the value to 8, while the README, ADR-034 and the
+`find_target_liquidity` docstring still said 3.
+
+**Decision:** `H4_SWING_LOOKBACK = 8` in `strategy/config.py` is the single
+source of truth. Live scanning, the backtester and the target selector all
+read it, so there is no live/backtest drift. `H4_OB_LOOKBACKS` is unchanged.
+Confirmation-time gating from ADR-034 is unchanged. Prose that quotes the
+number (README, the target docstring) is checked against config by
+`tests/test_h4_lookback_docs.py`.
+
+**Consequences:**
+* *Positive:* code, tests and documentation agree on one value, and a future
+  change to it fails a test instead of leaving stale prose.
+* *Negative:* the engine confirms a pivot `length // 2` bars after it forms,
+  so confirmation moves from 1 H4 bar (4 hours) at 3 to 4 H4 bars (16 hours)
+  at 8. Range, regime and target points built from confirmed structure become
+  available later. Backtest results and engine fingerprints recorded at 3 are
+  not comparable and must be regenerated.
+* *Open:* the backtest evidence for choosing 8 over 3 is not recorded in the
+  repository. [Fill in: comparison run, date range and headline metrics.]
+
+### ADR-046: Per-Chat Display Timezone
+**Status:** Accepted | **Date:** 2026-12-12
+
+**Context:** Alerts were rendered in one server-wide zone
+(`ALERT_DISPLAY_TZ`), which is wrong for subscribers in other regions.
+Storage, the scanner and the outbox must stay UTC.
+
+**Decision:** Each chat may store a validated IANA zone in `SetupStore` meta
+as `prefs:display_tz:<chat_id>`; an empty value means "use the server
+default". `bot.notifier.display_zone_for(store, chat_id)` resolves the chat
+preference and falls back to `ALERT_DISPLAY_TZ` (`FOJ_ALERT_TZ`, default
+`Africa/Lagos`). `lifecycle._emit` renders each recipient's alert in that
+recipient's zone when it enqueues the notification. `/timezone` (subscriber
+access) offers a region -> city picker, a typed IANA name, `status` and
+`clear`; a typed entry is consumed only in a private chat, before the AI text
+handler. `main.py` registers the command handler and lists the command in the
+public and admin slash menus. Stored timestamps and the AI assistant clock are
+unchanged (UTC/server time).
+
+**Consequences:**
+* *Positive:* per-recipient rendering with no schema migration and no change
+  to stored data.
+* *Negative:* alerts already queued keep the formatting they were enqueued
+  with. History, notification-history and stats views still format with the
+  server default zone, so they do not yet follow the chat preference.
+* *Open:* decide whether `/history`, `/notifications` and `/stats` should use
+  `display_zone_for`, or reword the `/timezone` status text, which currently
+  says history timestamps follow the chosen zone.

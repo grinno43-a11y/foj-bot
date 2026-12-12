@@ -60,7 +60,7 @@ This scheduler runs only when `FOJ_AUTO_SCAN=true` and at least one alert destin
 
 ## Signal targets and timing
 
-Targets are selected from confirmed H4 swing highs/lows generated with `H4_SWING_LOOKBACK = 3`: bullish signals use an eligible H4 swing high above entry; bearish signals use an eligible H4 swing low below entry. Entry monitoring begins only after the M15 CISD candle closes. The 15-minute lifecycle scan continues after CISD so the bot can report entry trigger, halfway-to-target, TP, SL or invalidation.
+Targets are selected from confirmed H4 swing highs/lows generated with `H4_SWING_LOOKBACK = 8`: bullish signals use an eligible H4 swing high above entry; bearish signals use an eligible H4 swing low below entry. Entry monitoring begins only after the M15 CISD candle closes. The 15-minute lifecycle scan continues after CISD so the bot can report entry trigger, halfway-to-target, TP, SL or invalidation.
 
 ## Customer model
 

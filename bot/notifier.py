@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import html
+import uuid
 from enum import Enum
 from typing import Optional
 
 import strategy.config as cfg
 from data.setup_store import SetupStore
+from utils.time import format_display_time
 
 STATE_HEADERS = {
     "NEW_OB": "🟠 NEW H4 ORDER BLOCK", "OB_MITIGATED": "🟡 H4 ORDER BLOCK MITIGATED",
@@ -24,15 +26,31 @@ def _price(value):
         return None
 
 
-def _fmt_event_time(value) -> Optional[str]:
-    """Format a UTC candle time for display in the configured alert time zone."""
+def display_zone_for(store, chat_id) -> str:
+    """Per-chat display zone (ADR-046) with the server default as fallback.
+
+    The getattr guard keeps minimal store doubles working: a store without
+    display_timezone() simply uses cfg.ALERT_DISPLAY_TZ.
+    """
+    getter = getattr(store, "display_timezone", None)
+    zone = None
+    if callable(getter):
+        try:
+            zone = getter(int(chat_id))
+        except Exception:
+            zone = None
+    return str(zone or getattr(cfg, "ALERT_DISPLAY_TZ", "Africa/Lagos") or "Africa/Lagos")
+
+
+def _fmt_event_time(value, zone: str | None = None) -> Optional[str]:
+    """Format a UTC candle time for display in the recipient's time zone."""
     if not value:
         return None
     try:
         import pandas as pd
         ts = pd.Timestamp(value)
         ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
-        zone = str(getattr(cfg, "ALERT_DISPLAY_TZ", "UTC") or "UTC")
+        zone = str(zone or getattr(cfg, "ALERT_DISPLAY_TZ", "UTC") or "UTC")
         try:
             local = ts.tz_convert(zone)
             label = local.strftime("%Z") or zone
@@ -56,9 +74,16 @@ def _fmt_age(minutes) -> Optional[str]:
     return " ".join(parts) or None
 
 
-def render_notification(setup: dict, state: str, extra: Optional[str] = None) -> str:
-    """Consistent Telegram HTML notification; dynamic values are escaped."""
+def render_notification(setup: dict, state: str, extra: Optional[str] = None,
+                        *, zone: str | None = None) -> str:
+    """Consistent Telegram HTML notification; dynamic values are escaped.
+
+    ``zone`` is the recipient chat's display timezone (ADR-046); None falls
+    back to cfg.ALERT_DISPLAY_TZ. Bodies are rendered at enqueue time, once
+    per recipient, so queued rows keep the zone they were created with.
+    """
     state = str(getattr(state, "value", state)).upper()
+    zone = str(zone or getattr(cfg, "ALERT_DISPLAY_TZ", "Africa/Lagos") or "Africa/Lagos")
     raw_direction = setup.get("direction", "")
     raw_direction = getattr(raw_direction, "value", raw_direction)
     direction = "BUY" if str(raw_direction).upper() == "BULLISH" else "SELL"
@@ -69,8 +94,8 @@ def render_notification(setup: dict, state: str, extra: Optional[str] = None) ->
     if setup.get("ob_low") is not None and setup.get("ob_high") is not None:
         lines.append(f"Zone: <code>{_price(setup['ob_low'])} – {_price(setup['ob_high'])}</code>")
     if setup.get("ob_time"):
-        lines.append(f"OB candle: <code>{html.escape(str(setup['ob_time']))}</code>")
-    when = _fmt_event_time(setup.get("event_time"))
+        lines.append(f"OB candle: <code>{html.escape(format_display_time(setup['ob_time'], zone=zone))}</code>")
+    when = _fmt_event_time(setup.get("event_time"), zone=zone)
     if when and setup.get("event_label"):
         tf = f" ({html.escape(str(setup['event_tf']))})" if setup.get("event_tf") else ""
         lines.append(f"{html.escape(str(setup['event_label']))}: <code>{html.escape(when)}</code>{tf}")
@@ -86,9 +111,9 @@ def render_notification(setup: dict, state: str, extra: Optional[str] = None) ->
     if state in {"M15_CISD", "ENTRY_READY", "ENTRY_TRIGGERED",
                  "TARGET_50_PERCENT", "TARGET_HIT", "STOP_LOSS_HIT"} and setup.get("signal_score") is not None:
         try:
+            score_percent = float(setup.get("signal_score")) / max(float(cfg.SIGNAL_SCORE_MAX), 1.0) * 100.0
             lines.append(
-                f"Signal quality: <code>{html.escape(str(setup.get('signal_score')))}"
-                f"/80 technical ({html.escape(str(setup.get('market_regime') or 'UNKNOWN'))})</code>"
+                f"Signal quality: <code>{score_percent:.0f}/100 · {html.escape(str(setup.get('market_regime') or 'UNKNOWN'))}</code>"
             )
         except Exception:
             pass
@@ -170,47 +195,44 @@ async def drain_outbox(store: SetupStore, bot, *, limit: int = 20) -> int:
         int(row["chat_id"]): int(row["user_id"])
         for row in store.alert_subscribers(enabled_only=False)
     }
-
     operator_chat = str(getattr(cfg, "ALERT_CHAT_ID", "") or "").strip()
     try:
         operator_chat_id = int(operator_chat) if operator_chat else None
     except ValueError:
         operator_chat_id = None
-
     from bot.preferences_cmd import category_for_event
-
-    for row in store.pending_notifications(limit=limit):
+    # Each drain invocation has a unique lease owner. Rows are claimed atomically
+    # so overlapping workers cannot both begin delivery of the same notification.
+    worker_id = uuid.uuid4().hex
+    claimed_rows = store.claim_pending_notifications(worker_id, limit=limit)
+    for row in claimed_rows:
         chat_id = int(row["chat_id"])
-
         if chat_id not in allowed:
             store.mark_cancelled(
-                row["id"], "recipient subscription inactive or unsubscribed"
+                row["id"], "recipient subscription inactive or unsubscribed", owner=worker_id
             )
             continue
-
         # Explicit operator broadcast destinations retain existing behaviour.
         if chat_id != operator_chat_id:
             user_id = subscribers.get(chat_id)
             category = category_for_event(row["event_type"])
-
             if user_id is not None and category is not None:
                 if not store.notification_category_enabled(user_id, category):
                     store.mark_cancelled(
-                        row["id"], "notification category disabled by user"
+                        row["id"], "notification category disabled by user", owner=worker_id
                     )
                     continue
-
-        store.mark_attempt(row["id"])
+        store.mark_attempt(row["id"], owner=worker_id)
         result, detail, retry_after = await _deliver(bot, int(row["chat_id"]), row["body"])
         if result == DeliveryResult.SENT:
-            store.mark_sent(row["id"]); sent += 1
+            store.mark_sent(row["id"], owner=worker_id); sent += 1
         elif result == DeliveryResult.PERMANENT_FAILURE:
-            store.mark_failed(row["id"], detail or "permanent Telegram delivery error", retryable=False)
+            store.mark_failed(row["id"], detail or "permanent Telegram delivery error",
+                              retryable=False, owner=worker_id)
         else:
             store.mark_failed(row["id"], detail or f"Telegram delivery {result.value}",
-                              retryable=True, delay_seconds=retry_after)
+                              retryable=True, delay_seconds=retry_after, owner=worker_id)
     return sent
-
 
 
 async def send_admin_alert(store: SetupStore, bot, fault_type: str, message: str,
@@ -238,7 +260,7 @@ async def send_admin_alert(store: SetupStore, bot, fault_type: str, message: str
         "<b>FOJ SYSTEM ALERT</b>\n"
         f"<b>Fault:</b> {html.escape(str(fault_type))}\n"
         f"<b>Details:</b> {html.escape(str(message)[:1500])}\n"
-        f"<b>UTC:</b> {html.escape(now.strftime('%Y-%m-%d %H:%M:%S'))}"
+        f"<b>Time:</b> {html.escape(format_display_time(now))}"
     )
     sent = False
     for admin_id in admins:

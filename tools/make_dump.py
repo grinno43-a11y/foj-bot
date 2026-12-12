@@ -2,7 +2,8 @@
 Dump all project SOURCE into reports/full_code_dump.txt.
     python tools/make_dump.py
 
-Excludes runtime state, generated reports, research data and BACKUP FILES.
+Excludes runtime state, generated reports, research data, BACKUP FILES and
+.foj-* BACKUP FOLDERS.
 
 WHY BACKUPS ARE EXCLUDED
 ------------------------
@@ -29,6 +30,17 @@ def _is_backup(name: str) -> bool:
     low = name.lower()
     return (".bak" in low
             or low.endswith((".orig", ".rej", ".tmp", "~")))
+
+
+def _is_backup_dir(name: str) -> bool:
+    """Local pre-merge safety snapshots such as .foj-full-fix-backup-20261211-112955/.
+
+    They hold stale copies of live modules (bot/lifecycle.py, strategy/config.py,
+    ...), so walking them put dead source in the dump next to the real files.
+    Mirrors the .gitignore rule `.foj-*-backup-*/`, but matches the whole
+    `.foj-` family so a future snapshot name cannot slip through.
+    """
+    return name.lower().startswith(".foj-")
 
 
 def dump_project(root_dir, output_file):
@@ -59,10 +71,12 @@ def dump_project(root_dir, output_file):
     blocks: list[str] = []
     modules: dict[str, list[tuple[str, str]]] = defaultdict(list)
     empty: list[str] = []
-    count = skipped = backups = 0
+    count = skipped = backups = backup_dirs = 0
 
     for root, dirs, files in os.walk(root_dir):
-        dirs[:] = sorted(d for d in dirs if d not in exclude_dirs)
+        backup_dirs += sum(1 for d in dirs if _is_backup_dir(d))
+        dirs[:] = sorted(d for d in dirs
+                         if d not in exclude_dirs and not _is_backup_dir(d))
         for file in sorted(files):
             filepath = os.path.join(root, file)
             relpath = os.path.relpath(filepath, root_dir)
@@ -115,7 +129,8 @@ def dump_project(root_dir, output_file):
 
     header = [
         "===== DUMP MANIFEST =====",
-        f"files: {count}   skipped: {skipped}   backups excluded: {backups}",
+        f"files: {count}   skipped: {skipped}   backups excluded: {backups}"
+        f"   backup dirs excluded: {backup_dirs}",
     ]
     if empty:
         header.append(f"EMPTY FILES ({len(empty)}): " + ", ".join(empty))
@@ -132,7 +147,8 @@ def dump_project(root_dir, output_file):
 
     print(f"Dumped {count} files to {output_file}")
     print(f"  skipped {skipped} by name/prefix/suffix/extension "
-          f"({backups} of them backups)")
+          f"({backups} of them backups); {backup_dirs} .foj-* backup "
+          f"folder(s) not walked")
     if empty:
         print(f"  EMPTY ({len(empty)}): " + ", ".join(empty))
     else:

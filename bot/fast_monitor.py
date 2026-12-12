@@ -118,7 +118,7 @@ def check_symbol(symbol: str, store=None, *, now: Optional[pd.Timestamp] = None)
         oldest = min(lowers[r["setup_id"]] for r in rows)
         need = int((now - oldest).total_seconds() // 60) + 3
 
-    m1 = _drop_forming(get_candles(sym, "M1", max(5, need)))
+    m1 = _drop_forming(get_candles(sym, "M1", max(5, need)), "M1", now=now)
     if m1 is None or m1.empty:
         return 0
     m1 = m1.copy()
@@ -126,7 +126,7 @@ def check_symbol(symbol: str, store=None, *, now: Optional[pd.Timestamp] = None)
 
     h4 = None
     if any(str(r["state"]).upper() == SetupState.ENTRY_READY.value for r in rows):
-        h4 = _drop_forming(get_candles(sym, "H4", 60))
+        h4 = _drop_forming(get_candles(sym, "H4", 60), "H4", now=now)
 
     queued = 0
     for row in rows:

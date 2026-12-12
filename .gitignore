@@ -33,9 +33,6 @@ tools/winners_overlay.pine
 # ---- Reference & dead code ----
 _attic/
 research/market_data/
-
-
-
 data/jforex_export/
 
 # ---- Local patch safety backups ----
@@ -54,3 +51,10 @@ foj-vps-source-*.tar.gz
 # ---- Environment files ----
 .env.*
 !.env.example
+
+# ---- Local pre-merge safety backups (Dec 11) ----
+.foj-*-backup-*/
+
+# ---- Live runtime state (deployment must never overwrite the VPS copies) ----
+data/watchlist.txt
+data/symbol_overrides.json

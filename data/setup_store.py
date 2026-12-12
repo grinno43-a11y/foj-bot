@@ -44,6 +44,7 @@ def _analytics_timestamp(value: Any) -> datetime:
         # crashing a read-only analytics command.
         return datetime.min.replace(tzinfo=timezone.utc)
 
+
 # Whitelist: column names are never taken from caller input unchecked.
 _SETUP_COLUMNS = frozenset({
     "symbol", "direction", "poi_type", "tracking_tier",
@@ -135,6 +136,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     sent_at    TEXT,
     next_attempt_at TEXT,
     last_attempt_at TEXT,
+    claim_owner TEXT,
+    claim_until TEXT,
     UNIQUE(setup_id, event_type, event_time, chat_id)
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status, id);
@@ -165,6 +168,7 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+
 CREATE TABLE IF NOT EXISTS economic_events (
     event_id TEXT PRIMARY KEY,
     event_time TEXT NOT NULL,
@@ -220,6 +224,10 @@ class SetupStore:
                 self._conn.execute("ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT")
             if "last_attempt_at" not in outbox_columns:
                 self._conn.execute("ALTER TABLE outbox ADD COLUMN last_attempt_at TEXT")
+            if "claim_owner" not in outbox_columns:
+                self._conn.execute("ALTER TABLE outbox ADD COLUMN claim_owner TEXT")
+            if "claim_until" not in outbox_columns:
+                self._conn.execute("ALTER TABLE outbox ADD COLUMN claim_until TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -229,7 +237,6 @@ class SetupStore:
                 pass
 
     # ---------------- meta ----------------
-
     def set_meta(self, key: str, value: str) -> None:
         with self._lock, self._conn:
             self._conn.execute(
@@ -241,10 +248,18 @@ class SetupStore:
     def get_meta(self, key: str, default: Optional[str] = None) -> Optional[str]:
         with self._lock:
             row = self._conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-        return row["value"] if row else default
+            return row["value"] if row else default
+
+    # ---------------- per-chat display timezone ----------------
+    def set_display_timezone(self, chat_id: int, zone: str) -> None:
+        """Store a validated IANA zone; empty string reverts to the server default."""
+        self.set_meta(f"prefs:display_tz:{int(chat_id)}", str(zone or "").strip())
+
+    def display_timezone(self, chat_id: int) -> Optional[str]:
+        value = (self.get_meta(f"prefs:display_tz:{int(chat_id)}") or "").strip()
+        return value or None
 
     # ---------------- alert subscribers ----------------
-
     def set_subscriber(self, user_id: int, chat_id: int, enabled: bool = True) -> None:
         ts = now_iso()
         with self._lock, self._conn:
@@ -274,7 +289,6 @@ class SetupStore:
             )
 
     # ---------------- notification preferences ----------------
-
     PREFERENCE_CATEGORIES = {
         "order_block": "Order block",
         "mitigation": "Mitigation",
@@ -292,14 +306,12 @@ class SetupStore:
                 "SELECT * FROM notification_preferences WHERE user_id=?",
                 (int(user_id),),
             ).fetchone()
-
-        if row is None:
-            return {key: True for key in self.PREFERENCE_CATEGORIES}
-
-        return {
-            key: bool(row[key])
-            for key in self.PREFERENCE_CATEGORIES
-        }
+            if row is None:
+                return {key: True for key in self.PREFERENCE_CATEGORIES}
+            return {
+                key: bool(row[key])
+                for key in self.PREFERENCE_CATEGORIES
+            }
 
     def set_notification_preference(
         self, user_id: int, category: str, enabled: bool
@@ -307,7 +319,6 @@ class SetupStore:
         category = str(category).strip().lower()
         if category not in self.PREFERENCE_CATEGORIES:
             raise ValueError(f"Unknown notification category: {category}")
-
         ts = now_iso()
         with self._lock, self._conn:
             self._conn.execute(
@@ -327,18 +338,17 @@ class SetupStore:
         return self.notification_preferences(user_id)[category]
 
     # ---------------- setups ----------------
-
     def get(self, setup_id: str) -> Optional[dict]:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM setups WHERE setup_id=?", (setup_id,)
             ).fetchone()
-        return dict(row) if row else None
+            return dict(row) if row else None
 
     def upsert_setup(self, setup_id: str, **fields: Any) -> dict:
         """
         Create the setup if unseen, otherwise refresh descriptive fields.
-        State is NEVER changed here â€” use advance() for transitions.
+        State is NEVER changed here — use advance() for transitions.
         """
         clean = {k: v for k, v in fields.items() if k in _SETUP_COLUMNS}
         clean.pop("state", None)
@@ -388,7 +398,6 @@ class SetupStore:
         clean = {k: v for k, v in fields.items() if k in _SETUP_COLUMNS}
         clean.pop("state", None)
         clean.pop("state_rank", None)
-
         with self._lock, self._conn:
             raw = self._conn.execute(
                 "SELECT * FROM setups WHERE setup_id=?", (setup_id,)
@@ -398,7 +407,6 @@ class SetupStore:
             row = dict(raw)
             if not can_transition(row["state"], nxt):
                 return False
-
             clean["state"] = nxt
             clean["state_rank"] = state_rank(nxt)
             clean["updated_at"] = now_iso()
@@ -412,7 +420,6 @@ class SetupStore:
                 f"UPDATE setups SET {', '.join(c + '=?' for c in cols)} WHERE setup_id=?",
                 [clean[c] for c in cols] + [setup_id],
             )
-
             et = norm_time(event_time) or now_iso()
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO events(setup_id, event_type, event_time, payload, created_at) "
@@ -422,7 +429,6 @@ class SetupStore:
             )
             if cur.rowcount == 0:
                 return False
-
             if chat_id is not None and body and not row["seeded"]:
                 self._conn.execute(
                     "INSERT OR IGNORE INTO outbox"
@@ -452,21 +458,22 @@ class SetupStore:
         sql += " ORDER BY symbol, ob_time"
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
-        return [dict(r) for r in rows]
+            return [dict(r) for r in rows]
 
     def counts_by_state(self) -> dict[str, int]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT state, COUNT(*) AS n FROM setups GROUP BY state"
             ).fetchall()
-        return {r["state"]: r["n"] for r in rows}
+            return {r["state"]: r["n"] for r in rows}
 
     def events_for(self, setup_id: str) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM events WHERE setup_id=? ORDER BY id", (setup_id,)
             ).fetchall()
-        return [dict(r) for r in rows]
+            return [dict(r) for r in rows]
+
     def replay_events(self, setup_id: str) -> list[dict]:
         """Return recorded lifecycle events in chronological order without writes."""
         with self._lock:
@@ -475,10 +482,9 @@ class SetupStore:
                 "ORDER BY event_time ASC, id ASC",
                 (setup_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+            return [dict(row) for row in rows]
 
     # ---------------- read-only history and analytics ----------------
-
     def recent_setups(self, symbol: Optional[str] = None, limit: int = 20) -> list[dict]:
         """Return persisted setups, newest first. This is recorded state, not a replay."""
         limit = max(1, min(int(limit), 100))
@@ -496,7 +502,7 @@ class SetupStore:
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
+            return [dict(row) for row in rows]
 
     def notification_history(self, chat_id: int, limit: int = 20) -> list[dict]:
         """Return actual outbox delivery records for one chat; never implies replay."""
@@ -508,7 +514,7 @@ class SetupStore:
                 "FROM outbox WHERE chat_id=? ORDER BY id DESC LIMIT ?",
                 (int(chat_id), limit),
             ).fetchall()
-        return [dict(row) for row in rows]
+            return [dict(row) for row in rows]
 
     def _resolved_outcome_analytics(self, symbol: Optional[str] = None) -> dict[str, Any]:
         """Compute R-based sequence metrics from first persisted terminal outcomes."""
@@ -524,7 +530,6 @@ class SetupStore:
                 "WHERE e.event_type IN ('TARGET_HIT','STOP_LOSS_HIT')" + where,
                 params,
             ).fetchall()
-
         # One terminal outcome per setup. If a damaged/legacy database contains
         # both outcome types, the earliest persisted terminal event wins.
         rows = sorted(rows, key=lambda row: (
@@ -541,7 +546,6 @@ class SetupStore:
             outcome = str(row['event_type'])
             realized_r = max(0.0, _finite_float(row['rr'])) if outcome == 'TARGET_HIT' else -1.0
             sequence.append((_analytics_timestamp(row['event_time']), setup_id, realized_r))
-
         wins = [r for _, _, r in sequence if r > 0]
         losses = [-r for _, _, r in sequence if r < 0]
         net_r = sum(r for _, _, r in sequence)
@@ -562,7 +566,6 @@ class SetupStore:
                 current_win = 0
             max_win_streak = max(max_win_streak, current_win)
             max_loss_streak = max(max_loss_streak, current_loss)
-
         profit_factor = (gross_profit_r / gross_loss_r) if gross_loss_r else (None if gross_profit_r else 0.0)
         return {
             'resolved_setups': resolved,
@@ -768,7 +771,7 @@ class SetupStore:
                 (str(market_regime), float(signal_score), str(news_risk),
                  str(news_context)[:1000], now_iso(), str(symbol).upper(), stamp),
             )
-        return int(cur.rowcount)
+            return int(cur.rowcount)
 
     def upsert_economic_events(self, events: list[dict[str, Any]]) -> int:
         inserted = 0
@@ -871,7 +874,6 @@ class SetupStore:
         }
 
     # ---------------- outbox ----------------
-
     def enqueue(self, setup_id: str, event_type: str, event_time: Any,
                 chat_id: int, body: str) -> bool:
         et = norm_time(event_time) or now_iso()
@@ -882,7 +884,7 @@ class SetupStore:
                 "VALUES(?, ?, ?, ?, ?, ?)",
                 (setup_id, str(event_type), et, int(chat_id), body, now_iso()),
             )
-        return cur.rowcount > 0
+            return cur.rowcount > 0
 
     def has_alert(self, setup_id: str, event_type: str) -> bool:
         """True when this stage was actually queued/sent to someone (not cancelled)."""
@@ -892,45 +894,96 @@ class SetupStore:
                 "AND status IN ('pending','sent') LIMIT 1",
                 (setup_id, str(event_type)),
             ).fetchone()
-        return row is not None
+            return row is not None
 
     def pending_notifications(self, limit: int = 20) -> list[dict]:
-        """Return only due notifications; retry scheduling survives restarts."""
+        """Read due, unclaimed notifications (primarily for diagnostics/tests)."""
+        now = now_iso()
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM outbox WHERE status='pending' AND attempts < ? "
                 "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+                "AND (claim_until IS NULL OR claim_until <= ?) "
                 "ORDER BY id LIMIT ?",
-                (MAX_DELIVERY_ATTEMPTS, now_iso(), int(limit)),
+                (MAX_DELIVERY_ATTEMPTS, now, now, int(limit)),
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def mark_attempt(self, outbox_id: int) -> None:
-        with self._lock, self._conn:
-            self._conn.execute(
-                "UPDATE outbox SET last_attempt_at=? WHERE id=? AND status='pending'",
-                (now_iso(), int(outbox_id)),
-            )
+    def claim_pending_notifications(self, owner: str, limit: int = 20,
+                                    lease_seconds: int = 180) -> list[dict]:
+        """Atomically lease due rows to one worker across threads/processes.
 
-    def mark_sent(self, outbox_id: int) -> None:
+        BEGIN IMMEDIATE serializes competing claimers. Expired leases are
+        reclaimable after a worker crash; owner checks prevent a stale worker
+        from marking a row sent after another worker has reclaimed it.
+        """
+        from datetime import datetime, timedelta, timezone
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+        until = (now_dt + timedelta(seconds=max(30, int(lease_seconds))))
+        until_s = until.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M:%S")
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.execute(
+                    "UPDATE outbox SET claim_owner=?, claim_until=? "
+                    "WHERE id IN (SELECT id FROM outbox WHERE status='pending' "
+                    "AND attempts < ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+                    "AND (claim_until IS NULL OR claim_until <= ?) "
+                    "ORDER BY id LIMIT ?)",
+                    (str(owner), until_s, MAX_DELIVERY_ATTEMPTS, now, now, int(limit)),
+                )
+                rows = self._conn.execute(
+                    "SELECT * FROM outbox WHERE status='pending' AND claim_owner=? "
+                    "ORDER BY id", (str(owner),)
+                ).fetchall()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return [dict(r) for r in rows]
+
+    def mark_attempt(self, outbox_id: int, owner: str | None = None) -> None:
         with self._lock, self._conn:
-            self._conn.execute(
-                "UPDATE outbox SET status='sent', sent_at=?, next_attempt_at=NULL, last_error=NULL WHERE id=?",
-                (now_iso(), int(outbox_id)),
+            if owner is None:
+                self._conn.execute(
+                    "UPDATE outbox SET last_attempt_at=? WHERE id=? AND status='pending'",
+                    (now_iso(), int(outbox_id)),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE outbox SET last_attempt_at=? WHERE id=? AND status='pending' AND claim_owner=?",
+                    (now_iso(), int(outbox_id), str(owner)),
+                )
+
+    def mark_sent(self, outbox_id: int, owner: str | None = None) -> None:
+        with self._lock, self._conn:
+            where = "id=?" if owner is None else "id=? AND claim_owner=?"
+            args = (now_iso(), int(outbox_id)) if owner is None else (now_iso(), int(outbox_id), str(owner))
+            cur = self._conn.execute(
+                f"UPDATE outbox SET status='sent', sent_at=?, next_attempt_at=NULL, last_error=NULL, "
+                f"claim_owner=NULL, claim_until=NULL WHERE {where}", args,
             )
-            self._conn.execute(
-                "INSERT INTO meta(key, value) VALUES('health:last_delivery', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now_iso(),)
-            )
+            if cur.rowcount:
+                self._conn.execute(
+                    "INSERT INTO meta(key, value) VALUES('health:last_delivery', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now_iso(),)
+                )
 
     def mark_failed(self, outbox_id: int, error: str, *, retryable: bool = True,
-                    delay_seconds: Optional[int] = None) -> None:
+                    delay_seconds: Optional[int] = None, owner: str | None = None) -> None:
         """Record a failed attempt and schedule a persisted exponential retry."""
         from datetime import datetime, timedelta, timezone
         with self._lock, self._conn:
-            row = self._conn.execute(
-                "SELECT attempts FROM outbox WHERE id=?", (int(outbox_id),)
-            ).fetchone()
+            if owner is None:
+                row = self._conn.execute(
+                    "SELECT attempts FROM outbox WHERE id=?", (int(outbox_id),)
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT attempts FROM outbox WHERE id=? AND claim_owner=?",
+                    (int(outbox_id), str(owner)),
+                ).fetchone()
             if row is None:
                 return
             attempts = int(row["attempts"]) + 1
@@ -940,8 +993,11 @@ class SetupStore:
                      else RETRY_DELAYS_SECONDS[min(attempts - 1, len(RETRY_DELAYS_SECONDS) - 1)])
             next_at = None if terminal else (datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=delay)).isoformat(timespec="seconds")
             self._conn.execute(
-                "UPDATE outbox SET attempts=?, status=?, last_error=?, next_attempt_at=? WHERE id=?",
-                (attempts, status, str(error)[:500], next_at, int(outbox_id)),
+                "UPDATE outbox SET attempts=?, status=?, last_error=?, next_attempt_at=?, "
+                "claim_owner=NULL, claim_until=NULL WHERE id=?" + (" AND claim_owner=?" if owner is not None else ""),
+                ((attempts, status, str(error)[:500], next_at, int(outbox_id), str(owner))
+                 if owner is not None else
+                 (attempts, status, str(error)[:500], next_at, int(outbox_id))),
             )
 
     def delivery_health(self) -> dict[str, Any]:
@@ -960,13 +1016,16 @@ class SetupStore:
                 "last_sent_at": latest, "last_worker_heartbeat": meta.get("health:outbox_heartbeat"),
                 "last_scans": scans}
 
-    def mark_cancelled(self, outbox_id: int, reason: str) -> None:
+    def mark_cancelled(self, outbox_id: int, reason: str, owner: str | None = None) -> None:
         """Stop retrying a queued alert when its recipient loses access."""
         with self._lock, self._conn:
-            self._conn.execute(
-                "UPDATE outbox SET status='cancelled', last_error=? WHERE id=?",
-                (str(reason)[:500], int(outbox_id)),
-            )
+            sql = ("UPDATE outbox SET status='cancelled', last_error=?, "
+                   "claim_owner=NULL, claim_until=NULL WHERE id=?")
+            args = (str(reason)[:500], int(outbox_id))
+            if owner is not None:
+                sql += " AND claim_owner=?"
+                args += (str(owner),)
+            self._conn.execute(sql, args)
 
     def outbox_counts(self) -> dict[str, int]:
         with self._lock:

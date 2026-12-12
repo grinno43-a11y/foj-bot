@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from bot.lifecycle import get_store
 from bot.services.access_control import subscriber_required
 import strategy.config as cfg
+from utils.time import format_display_time
 
 
 def _safe(value) -> str:
@@ -44,7 +45,7 @@ async def briefing_cmd(update, context) -> None:
     lines = [
         "<b>◈ FOJ TERMINAL  /  NEWS INTELLIGENCE</b>",
         "<b>FUNDAMENTAL BRIEFING · NEXT 24 HOURS</b>",
-        f"<i>Calendar last synced: {_safe(synced)}</i>",
+        f"<i>Calendar last synced: {_safe(format_display_time(synced))}</i>",
     ]
     if not events:
         lines.append("No events are recorded in the next 24 hours in the synced feed.")
@@ -52,7 +53,7 @@ async def briefing_cmd(update, context) -> None:
         lines.append(
             f"\n<b>{_safe(event['currency'])} · {_safe(event['impact'])}</b> "
             f"{_safe(event['title'])}\n"
-            f"{_safe(event['event_time'])} UTC · "
+            f"{_safe(format_display_time(event['event_time']))} · "
             f"Forecast: {_safe(event.get('forecast'))} · Previous: {_safe(event.get('previous'))}"
         )
     lines.append("\n<i>Economic events are context, not directional trade signals.</i>")
@@ -200,7 +201,7 @@ async def calendar_cmd(update, context) -> None:
     lines = [
         "<b>◈ FOJ TERMINAL  /  ECONOMIC CALENDAR</b>",
         f"<b>NEXT 7 DAYS · {_safe(filter_label)}</b>",
-        f"<i>Last synced: {_safe(synced)} · Times in UTC</i>",
+        f"<i>Last synced: {_safe(format_display_time(synced))} · Times in WAT</i>",
     ]
     if not events:
         lines.append("No upcoming events match those filters.")
@@ -209,7 +210,7 @@ async def calendar_cmd(update, context) -> None:
             lines.append(
                 f"\n<b>{_safe(event.get('currency'))} · {_safe(event.get('impact'))}</b> "
                 f"{_safe(event.get('title'))}\n"
-                f"{_safe(event.get('event_time'))} UTC · "
+                f"{_safe(format_display_time(event.get('event_time')))} · "
                 f"Forecast: {_safe(event.get('forecast'))} · Previous: {_safe(event.get('previous'))}"
             )
         if len(events) > 45:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("telegram")
@@ -32,8 +34,91 @@ def test_required_read_only_tools_are_registered():
     assert {"get_setup_history", "get_setup_timeline", "get_performance_stats",
             "get_economic_calendar"} <= names
     assert {"get_active_setups", "inspect_h4_order_blocks",
+            "get_nearest_order_block", "get_current_quote",
             "get_setup_history", "get_setup_timeline", "get_performance_stats"} <= ai._MARKET_READ_TOOLS
     assert "trigger_scan" not in ai._MARKET_READ_TOOLS
+
+
+def test_quote_formatter_reports_tick_freshness_and_never_calls_it_a_candle_close():
+    result = ai._format_quote(json.dumps({
+        "symbol": "EURUSD", "bid": 1.1, "ask": 1.1002, "last": None,
+        "tick_time_utc": "2026-12-09T17:00:00+00:00", "age_seconds": 3.0,
+        "fresh": True,
+    }))
+    assert "LIVE MT5 QUOTE" in result
+    assert "Bid: 1.1" in result
+    assert "Ask: 1.1002" in result
+    assert "FRESH MT5 TICK" in result
+
+
+def test_nearest_ob_formatter_returns_one_block_only():
+    result = ai._format_nearest_ob(json.dumps({
+        "symbol": "XAUUSD", "reference_price": 4200.0,
+        "price_basis": "bid_ask_midpoint", "distance": 2.0,
+        "eligible_count": 7, "tick_time_utc": "2026-12-09T17:00:00+00:00",
+        "nearest": {
+            "direction": "BULLISH", "type": "ORDER_BLOCK", "low": 4190.0,
+            "high": 4195.0, "midpoint": 4192.5, "anchor_time": "2026-12-09T12:00:00",
+            "confirmation_time": "2026-12-09T13:00:00", "status": "ACTIVE",
+            "lifecycle_phase": "departed_awaiting_mitigation",
+        },
+    }))
+    assert "NEAREST ELIGIBLE H4 ORDER BLOCK" in result
+    assert "BULLISH" in result
+    assert "Other eligible blocks: 6" in result
+    assert result.count("ORDER BLOCK") == 1
+
+
+def test_current_quote_tool_uses_direct_tick_path_only(monkeypatch):
+    import data.market_data as market_data
+    called = []
+    monkeypatch.setattr(market_data, "get_current_tick", lambda symbol: called.append(symbol) or {
+        "symbol": "EURUSD.a", "bid": 1.1, "ask": 1.1002, "last": 0,
+        "time": datetime.now(timezone.utc).isoformat(),
+    })
+    result = json.loads(asyncio.run(ai._get_current_quote({"symbol": "EURUSD"})))
+    assert called == ["EURUSD"]
+    assert result["source"] == "MT5 symbol_info_tick"
+    assert result["fresh"] is True
+    assert result["bid"] == 1.1
+
+
+def test_nearest_order_block_tool_returns_only_closest_active_zone(monkeypatch):
+    import pandas as pd
+    import data.market_data as market_data
+    import strategy.ob_factory as ob_factory
+    from strategy.ob_core import OBStatus
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(market_data, "get_current_tick", lambda symbol: {
+        "symbol": "EURUSD.a", "bid": 1.1, "ask": 1.1002, "last": 0,
+        "time": now.isoformat(),
+    })
+    monkeypatch.setattr(market_data, "get_candles", lambda *args, **kwargs: pd.DataFrame([
+        {"time": "2026-12-08T00:00:00", "open": 1.0, "high": 1.1, "low": 0.9, "close": 1.0},
+        {"time": "2026-12-08T04:00:00", "open": 1.0, "high": 1.1, "low": 0.9, "close": 1.0},
+        {"time": "2026-12-08T08:00:00", "open": 1.0, "high": 1.1, "low": 0.9, "close": 1.0},
+    ]))
+
+    def ob(low, high, index, status=OBStatus.ACTIVE):
+        return SimpleNamespace(
+            status=status, low=low, high=high, midpoint=(low + high) / 2,
+            direction=SimpleNamespace(value="BULLISH"), poi_type="ORDER_BLOCK",
+            index=index, confirmation_index=index, departure_index=None,
+            time="2026-12-08T00:00:00", confirmation_time="2026-12-08T04:00:00",
+            departure_time=None,
+        )
+
+    class Scanner:
+        def scan(self, frame):
+            assert len(frame) == 2  # the forming H4 candle is excluded
+            return [ob(1.0, 1.05, 1), ob(1.08, 1.12, 2), ob(1.2, 1.25, 3, OBStatus.MITIGATED)]
+
+    monkeypatch.setattr(ob_factory, "get_ob_scanner", lambda: Scanner())
+    result = json.loads(asyncio.run(ai._get_nearest_order_block({"symbol": "EURUSD"})))
+    assert result["eligible_count"] == 2
+    assert result["nearest"]["low"] == 1.08
+    assert result["distance"] == 0
 
 
 def test_scan_started_does_not_verify_market_claim():
@@ -117,3 +202,32 @@ def test_timeline_formatter_handles_non_list_events():
     assert "invalid event list" in ai._format_setup_timeline(
         json.dumps({"setup_id": "x", "events": {}})
     )
+
+
+def test_failed_mutation_tool_does_not_verify_persisted_claim():
+    assert ai._claims_unrun_mutation(
+        "I've updated your watchlist.", set(), {"watchlist_action"}
+    ) is True
+
+
+def test_successful_unrelated_mutation_does_not_verify_watchlist_claim():
+    assert ai._claims_unrun_mutation(
+        "I've updated your watchlist.", {"remember"}, {"remember"}
+    ) is True
+
+
+def test_successful_matching_mutation_verifies_claim():
+    assert ai._claims_unrun_mutation(
+        "I've updated your watchlist.", {"watchlist_action"}, {"watchlist_action"}
+    ) is False
+
+
+def test_quote_tool_cannot_verify_performance_claim():
+    required = ai._market_claim_requirements("The win rate is 70%.")
+    assert required["performance metrics"] == {"get_performance_stats"}
+    assert "get_current_quote" not in required["performance metrics"]
+
+
+def test_tool_result_failure_status_is_not_success():
+    assert ai._tool_succeeded("remember", '{"status":"failed"}') is False
+    assert ai._tool_succeeded("remember", '{"status":"saved"}') is True

@@ -91,10 +91,12 @@ def score_signal(signal, regime: dict | None = None, news: dict | None = None) -
     }
     raw_score = round(sum(components.values()), 1)
     score = round(max(0.0, min(_SCORE_MAX, raw_score)), 1)
+    score_percent = round((score / _SCORE_MAX) * 100.0, 1) if _SCORE_MAX else 0.0
     grade = next(label for threshold, label in _GRADE_THRESHOLDS if score >= threshold)
 
     return {
         "score": score,
+        "score_percent": score_percent,
         "raw_score": raw_score,
         "max_score": _SCORE_MAX,
         "grade": grade,

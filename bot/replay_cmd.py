@@ -7,6 +7,7 @@ import json
 
 from bot.lifecycle import get_store
 from bot.services.access_control import subscriber_required
+from utils.time import format_display_time
 
 
 def _safe(value, fallback="-"):
@@ -104,7 +105,7 @@ async def replay_cmd(update, context):
             f"<b>{index}. {_safe(event.get('event_type'))}</b>"
         )
         lines.append(
-            f"Time: {_safe(event.get('event_time'))}"
+            f"Time: {_safe(format_display_time(event.get('event_time')))}"
         )
 
         payload = _payload_text(event.get("payload"))

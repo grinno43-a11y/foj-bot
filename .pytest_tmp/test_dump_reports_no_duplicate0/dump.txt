@@ -1,0 +1,7 @@
+===== DUMP MANIFEST =====
+files: 1   skipped: 0   backups excluded: 0   backup dirs excluded: 1
+=========================
+
+===== FILE: strategy\config.py =====
+X = 1
+

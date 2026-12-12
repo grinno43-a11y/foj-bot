@@ -28,8 +28,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import pandas as pd
-
-from data.market_data import initialize_data, shutdown_data, get_candles
+from data.market_data import initialize_data, shutdown_data, get_candles, _closed_candles
 from strategy.order_blocks import H4POIScanner, OBDirection
 import strategy.config as cfg
 
@@ -55,7 +54,6 @@ def main():
     args = ap.parse_args()
 
     symbol = args.symbol.upper()
-
     print("=" * 110)
     print(f"SYMBOL: {symbol}")
     print(f"BARS: {args.bars}")
@@ -63,7 +61,7 @@ def main():
 
     initialize_data()
     try:
-        h4 = get_candles(symbol, "H4", args.bars).reset_index(drop=True)
+        h4 = _closed_candles(get_candles(symbol, "H4", args.bars), "H4").reset_index(drop=True)
     finally:
         shutdown_data()
 

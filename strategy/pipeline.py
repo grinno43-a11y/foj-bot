@@ -60,19 +60,64 @@ class PipelineResult:
 
 
 def _state_at(states, h4_df, when):
-    if when is None or not states or len(h4_df) == 0:
+    """Return the latest H4 state whose candle was fully closed by ``when``.
+
+    H4 timestamps are candle OPEN times. A state at index i is not knowable
+    until time[i] + 4 hours; using searchsorted on the open alone leaks the
+    currently-forming candle at exact boundaries.
+    """
+    if when is None or not states or h4_df is None or len(h4_df) == 0:
         return None
-    times = np.asarray(h4_df["time"].values, dtype="datetime64[ns]")
-    target = np.datetime64(pd.Timestamp(when).value, "ns")
-    idx = int(np.searchsorted(times, target, side="right")) - 1
-    if idx < 0 or idx >= len(states):
+    opens = pd.to_datetime(h4_df["time"], utc=True)
+    closes = opens + pd.Timedelta(hours=4)
+    target = pd.to_datetime(when, utc=True)
+    eligible = np.flatnonzero((closes <= target).to_numpy())
+    if len(eligible) == 0:
         return None
-    return states[idx]
+    idx = int(eligible[-1])
+    return states[idx] if idx < len(states) else None
+
+
+def _h1_mitigation_confirmed_at(ob: OrderBlock, h1_df: pd.DataFrame):
+    """Close time of the first H1 candle touching the OB after H4 departure."""
+    departure = getattr(ob, "departure_time", None)
+    if departure is None or h1_df is None or h1_df.empty:
+        return None
+    start = pd.to_datetime(departure, utc=True) + pd.Timedelta(hours=4)
+    work = h1_df.copy()
+    work["time"] = pd.to_datetime(work["time"], utc=True)
+    work = work[work["time"] >= start]
+    if work.empty:
+        return None
+    touched = work[(work["low"].astype(float) <= float(ob.high)) &
+                   (work["high"].astype(float) >= float(ob.low))]
+    if touched.empty:
+        return None
+    confirmed = pd.Timestamp(touched.iloc[0]["time"]) + pd.Timedelta(hours=1)
+    # Preserve the caller's timestamp convention. MT5 frames are naive UTC;
+    # timezone-aware inputs remain normalized to UTC-aware timestamps.
+    first_input_time = pd.Timestamp(h1_df.iloc[0]["time"])
+    if first_input_time.tzinfo is None:
+        confirmed = confirmed.tz_localize(None)
+    return confirmed
+
+
+def _structural_direction_allows(structural_state, ob_direction, reversal_bias="NONE"):
+    """Permit same-bias/ranging setups; opposite bias requires confirmed DRD."""
+    if structural_state not in (StructureState.BULLISH, StructureState.BEARISH):
+        return True
+    if structural_state.value == ob_direction.value:
+        return True
+    return str(reversal_bias or "NONE").upper() == ob_direction.value
 
 
 def _regime_allows(state, ob_direction, mode):
-    if mode == "none" or state is None:
+    if mode == "none":
         return True
+    # Unknown/missing structure is not evidence that a directional regime
+    # requirement has been satisfied.
+    if state is None:
+        return False
     if mode == "no_ranging":
         return state != StructureState.RANGING
     if mode == "direction_match":
@@ -110,6 +155,7 @@ def _find_ultimate_sweep(ob, h1, m15):
     Old shape: O(events x bars) — each find_h1_sweep_after_mitigation call
     re-ran mitigation discovery, ZigZag and the full anchor loop, then kept
     one event, and was called up to twice per step.
+
     New shape: O(bars) for the event list + O(events) to walk it.
 
     Exactly equivalent to the advance-loop: find_h1_sweep_events already gates
@@ -119,14 +165,12 @@ def _find_ultimate_sweep(ob, h1, m15):
     conflation — that is a separate fix.
     """
     invalidation_confirmed_at = _invalidation_confirmed_at(ob)
-
     events = find_h1_sweep_events(ob, h1)
     if not events:
         return None, None, "no_sweep"
 
     saw_any_cisd = False
     n_events = len(events)
-
     for i, candidate_sweep in enumerate(events):
         candidate_cisd = find_m15_cisd(
             m15, [], sweep_time=candidate_sweep.sweep_time,
@@ -134,18 +178,15 @@ def _find_ultimate_sweep(ob, h1, m15):
         )
         if candidate_cisd is None:
             continue
-
         saw_any_cisd = True
         if (
             invalidation_confirmed_at is not None
             and pd.to_datetime(candidate_cisd.cisd_bar_time) > invalidation_confirmed_at
         ):
             return None, None, "invalidated_before_cisd"
-
         next_sweep = events[i + 1] if i + 1 < n_events else None
         if next_sweep is not None and next_sweep.sweep_time < candidate_cisd.cisd_bar_time:
             continue
-
         return candidate_sweep, candidate_cisd, "OK"
 
     # A sweep is a valid lifecycle stage even before a CISD exists. Preserve
@@ -162,7 +203,6 @@ def _filter_live_signals(signals, m15_df, *, max_setup_age_hours,
     current_price = float(m15_df.iloc[-1]["close"])
     max_age = pd.Timedelta(hours=max_setup_age_hours)
     max_dist = max_entry_distance_pips * pip_size
-
     kept = []
     for sig in signals:
         if sig.cisd is None or sig.cisd.cisd_bar_time is None:
@@ -234,6 +274,7 @@ def _effective_pip_size(symbol: str, price: Optional[float] = None) -> float:
             return 0.01
         if p >= 1:
             return 0.001
+        return 0.0001
     return 0.0001
 
 
@@ -268,6 +309,7 @@ def run_pipeline_on_data(
     engine_name = resolve_engine_name(ob_engine)
     lux_h4 = FractalStructure(length=H4_SWING_LOOKBACK)
     h4_states, h4_swings = lux_h4.process(h4)
+
     obs = get_ob_scanner(engine_name).scan(h4)
     counts["h4_obs"] = len(obs)
 
@@ -279,10 +321,18 @@ def run_pipeline_on_data(
     )
 
     signals, traces = [], []
-
     for ob in obs:
-        eval_time = _departure_confirmed_at(ob)
+        departure_eval_time = _departure_confirmed_at(ob)
+        mitigation_eval_time = _h1_mitigation_confirmed_at(ob, h1)
+        if regime_at == "mitigation":
+            eval_time = mitigation_eval_time
+        elif regime_at == "both":
+            eval_time = mitigation_eval_time
+        else:  # departure (and legacy/unknown values)
+            eval_time = departure_eval_time
+
         regime_state = _state_at(h4_states, h4, eval_time)
+        departure_state = _state_at(h4_states, h4, departure_eval_time)
         regime_str = regime_state.value if regime_state else "UNKNOWN"
 
         trace = OBStageTrace(
@@ -307,21 +357,31 @@ def run_pipeline_on_data(
         if trace.tracking_tier == "COLD" and ob.status == OBStatus.ACTIVE:
             trace.exit_reason = "cold archive: older unmitigated H4 OB"
             continue
+
         if ob.status == OBStatus.INVALIDATED:
             trace.exit_reason = "H4 OB already invalidated"
             continue
-
         if ob.departure_index is None:
             trace.exit_reason = "no H4 departure"
             continue
         counts["h4_departures"] += 1
-
         if (
             ob.invalidation_index is not None
             and ob.invalidation_index <= ob.departure_index
         ):
             counts["skipped_invalidated_before_departure"] += 1
             trace.exit_reason = "invalidated before/at departure"
+            continue
+
+        # REGIME_AT=mitigation is specifically the first H1 touch after the
+        # H4 departure bar has closed. Do not advance the setup until that H1
+        # candle itself has closed and its regime can be evaluated.
+        needs_mitigation = regime_at in ("mitigation", "both")
+        if needs_mitigation and mitigation_eval_time is None:
+            trace.exit_reason = "awaiting H1 mitigation candle close"
+            continue
+        if eval_time is None:
+            trace.exit_reason = "awaiting confirmed regime decision time"
             continue
 
         reversal_ctx = ReversalContext(bias="NONE")
@@ -332,32 +392,65 @@ def run_pipeline_on_data(
                 ext_lookback=EXTERNAL_SWING_LOOKBACK,
             )
 
-        if regime_mode != "none" and regime_at in ("mitigation", "both"):
-            if not _regime_allows(regime_state, ob.direction, regime_mode):
+        # Directional permission is independent of the optional regime filter:
+        # an opposite-bias OB cannot proceed until the existing DRD detector
+        # confirms that opposite direction. The H4 fractal algorithm itself
+        # remains unchanged; only its already-computed state is consumed here.
+        if not _structural_direction_allows(
+            departure_state, ob.direction, reversal_ctx.bias
+        ):
+            counts["trend_filtered_out"] += 1
+            trace.exit_reason = (
+                f"opposite H4 structural bias ({departure_state.value}); "
+                "awaiting DRD confirmation"
+            )
+            continue
+        if (departure_state in (StructureState.BULLISH, StructureState.BEARISH)
+                and departure_state.value != ob.direction.value):
+            counts["reversal_overrides"] += 1
+
+        if regime_mode != "none" and regime_at in ("departure", "mitigation", "both"):
+            states_to_check = []
+            if regime_at in ("departure", "both"):
+                states_to_check.append((departure_state, "departure"))
+            if regime_at in ("mitigation", "both"):
+                states_to_check.append((regime_state, "H1 mitigation"))
+            rejected = [(state, label) for state, label in states_to_check
+                        if not _regime_allows(state, ob.direction, regime_mode)]
+            if rejected:
                 if reversal_ctx.bias != ob.direction.value:
                     counts["trend_filtered_out"] += 1
-                    trace.exit_reason = f"H4 regime at departure: {regime_str}"
+                    failed_state, failed_at = rejected[-1]
+                    failed_label = failed_state.value if failed_state else "UNKNOWN"
+                    trace.exit_reason = f"H4 regime at {failed_at}: {failed_label}"
                     continue
                 counts["reversal_overrides"] += 1
 
         # Structure must be KNOWABLE at eval_time: prefer confirmed_time.
+        # Preserve the original H4 range snapshot at the OB departure close;
+        # later H4 swings formed while waiting for H1 mitigation must not
+        # retroactively change this setup's array/range context.
+        structure_as_of_time = departure_eval_time
         pts_before = [
             p for p in h4_swings
             if getattr(p, "confirmed_time", None) is not None
-            and p.confirmed_time <= eval_time
+            and pd.to_datetime(p.confirmed_time, utc=True)
+            <= pd.to_datetime(structure_as_of_time, utc=True)
         ]
         if not pts_before:
-            pts_before = [p for p in h4_swings if p.pivot_time <= eval_time]
+            pts_before = [
+                p for p in h4_swings
+                if pd.to_datetime(p.pivot_time, utc=True)
+                <= pd.to_datetime(structure_as_of_time, utc=True)
+            ]
 
         range_high, range_low = find_h4_range(pts_before)
         if range_high is None or range_low is None:
             trace.exit_reason = "no H4 range"
             continue
-
         eq = (range_high + range_low) / 2.0
         ob_mid = (ob.high + ob.low) / 2.0
         is_discount = ob_mid < eq
-
         if filter_bad_arrays:
             if ob.direction == OBDirection.BULLISH and not is_discount:
                 counts["bad_array_filtered"] += 1
@@ -376,11 +469,9 @@ def run_pipeline_on_data(
         if sweep is not None:
             trace.h1_sweep = sweep
             counts["h1_sweeps"] += 1
-
         if cisd is None:
             trace.exit_reason = reason
             continue
-
         trace.m15_cisd = cisd
         counts["m15_cisds"] += 1
 
@@ -392,11 +483,10 @@ def run_pipeline_on_data(
         if entry is None:
             trace.exit_reason = "no valid M15 entry"
             continue
-
         trace.entry = entry
         counts["entries"] += 1
-        risk = abs(entry.entry_price - entry.sl_price)
 
+        risk = abs(entry.entry_price - entry.sl_price)
         target = find_target_liquidity(
             h4_swings, direction=ob.direction,
             entry_price=entry.entry_price, sl_price=entry.sl_price,
@@ -407,13 +497,11 @@ def run_pipeline_on_data(
         if target is None:
             trace.exit_reason = "no valid H4 swing target"
             continue
-
         if risk > 0 and max_target_rr > 0:
             if abs(target.price - entry.entry_price) / risk > max_target_rr:
                 counts["rr_out_of_band"] += 1
                 trace.exit_reason = "target RR above cap"
                 continue
-
         trace.target = target
         counts["targets"] += 1
 
@@ -425,7 +513,6 @@ def run_pipeline_on_data(
         except ValueError as exc:
             trace.exit_reason = f"build_signal rejected: {exc}"
             continue
-
         trace.signal = sig
         signals.append(sig)
         counts["signals"] += 1
@@ -440,7 +527,6 @@ def run_pipeline_on_data(
             continue
         seen.add(key)
         unique.append(sig)
-
     unique.sort(key=lambda s: (
         s.cisd.cisd_bar_time
         if s.cisd and s.cisd.cisd_bar_time is not None
@@ -467,12 +553,14 @@ def run_pipeline(
     max_entry_distance_pips=MAX_ENTRY_DISTANCE_PIPS,
     ob_engine=None, **kwargs,
 ):
-    from data.market_data import get_candles
-
-    h4 = get_candles(symbol, "H4", 500).reset_index(drop=True)
-    h1 = get_candles(symbol, "H1", 8000).reset_index(drop=True)
-    m15 = get_candles(symbol, "M15", 20000).reset_index(drop=True)
-    d1 = get_candles(symbol, "D1", 100).reset_index(drop=True)
+    from data.market_data import get_candles, _closed_candles
+    # Closed-bar enforcement: this direct-fetch path must never evaluate the
+    # forming candle. The live alert paths (lifecycle/fast_monitor) enforce
+    # the same rule at their own fetch boundary.
+    h4 = _closed_candles(get_candles(symbol, "H4", 500), "H4").reset_index(drop=True)
+    h1 = _closed_candles(get_candles(symbol, "H1", 8000), "H1").reset_index(drop=True)
+    m15 = _closed_candles(get_candles(symbol, "M15", 20000), "M15").reset_index(drop=True)
+    d1 = _closed_candles(get_candles(symbol, "D1", 100), "D1").reset_index(drop=True)
 
     # Size AFTER the fetch so an unlisted instrument uses its real price.
     ref_price = None
@@ -480,7 +568,6 @@ def run_pipeline(
         ref_price = float(m15.iloc[-1]["close"])
     elif not h4.empty:
         ref_price = float(h4.iloc[-1]["close"])
-
     pip = _effective_pip_size(symbol, ref_price)
     sl_buf = kwargs.pop("sl_buffer", pip)
 
@@ -496,7 +583,6 @@ def run_pipeline(
         max_entry_distance_pips=max_entry_distance_pips,
         ob_engine=ob_engine, **kwargs,
     )
-
     if live_only:
         result.signals = _filter_live_signals(
             result.signals, m15,

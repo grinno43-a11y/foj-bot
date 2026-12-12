@@ -1,0 +1,11 @@
+===== DUMP MANIFEST =====
+files: 2   skipped: 0   backups excluded: 0   backup dirs excluded: 2
+=========================
+
+===== FILE: .env =====
+<REDACTED — secret file, not included in dump>
+
+
+===== FILE: strategy\config.py =====
+H4_SWING_LOOKBACK = 8  # LIVE
+

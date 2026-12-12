@@ -9,6 +9,7 @@ from data.access_store import (
     record_admin_action, recent_admin_actions,
 )
 from bot.services.access_control import admin_required, role_for_user
+from utils.time import format_display_time
 
 
 async def myid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -94,7 +95,7 @@ def audit_page(offset: int = 0):
         result = "✅" if row["success"] else "❌"
         target = f" → <code>{row['target_user_id']}</code>" if row["target_user_id"] else ""
         details = f"\n<i>{row['details']}</i>" if row["details"] else ""
-        lines.append(f"{result} <b>{row['action']}</b>{target}\n<code>{row['created_at']}</code>{details}")
+        lines.append(f"{result} <b>{row['action']}</b>{target}\n<code>{format_display_time(row['created_at'])}</code>{details}")
     buttons = []
     nav = []
     if offset > 0: nav.append(InlineKeyboardButton("◀ Previous", callback_data=f"adm:audit:{max(0, offset-page_size)}"))

@@ -107,6 +107,7 @@ def test_signal_intelligence_recomputed_score_disagreement_is_visible():
     assert active["score_matches_recomputed"] is False
     assert active["quality_score"] == 80.0
     assert active["recomputed_score"] == 68.0
+    assert active["score_percent"] == 85.0
 
 
 def test_signal_intelligence_handles_malformed_signal_fields():
@@ -115,6 +116,7 @@ def test_signal_intelligence_handles_malformed_signal_fields():
     active = payload["active_signal_snapshots"][0]
     assert active["recomputed_score"] == 45.0
     assert active["score_max"] == 80.0
+    assert active["score_percent"] == 56.2
     assert active["market_regime_at_signal"] == "UNKNOWN"
     assert active["raw_regime_context"] == "NOT-A-REGIME"
 

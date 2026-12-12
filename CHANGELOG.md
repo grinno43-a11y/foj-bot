@@ -13,6 +13,25 @@ and this project adheres to \[Semantic Versioning](https://semver.org/spec/v2.0.
 
 
 
+## [Unreleased] - 2026-12-12
+
+### Added
+- `/timezone` command: each chat chooses its own display timezone through a region -> city picker, a typed IANA name (`/timezone Europe/London`), or `/timezone status|clear`. It is registered in `main.py` as a command handler and listed in both the public and admin Telegram slash menus. Stored in `SetupStore` meta (`prefs:display_tz:<chat_id>`); lifecycle alerts are rendered per recipient at enqueue time. Stored timestamps and the AI assistant clock stay UTC/server time. (ADR-046)
+- `tests/test_main_command_wiring.py`: proves `/timezone` is registered once, appears in the public and admin menus, and that every menu entry has a handler.
+- `tests/test_make_dump.py`: proves `tools/make_dump.py` skips `.foj-*` backup folders and never leaks `.env`.
+- `tests/test_h4_lookback_docs.py`: fails when the `H4_SWING_LOOKBACK` value quoted in `strategy/target.py` or `README.md` drifts from `strategy/config.py`.
+
+### Changed
+- `H4_SWING_LOOKBACK` is 8 (was 3) for the H4 fractal structure engine: regime, H4 range, equilibrium and target selection. H4 order-block spotting is unaffected (`H4_OB_LOOKBACKS = (3, 4)`, ADR-026). A pivot is confirmed `length // 2` bars after it forms, so confirmation now takes 4 H4 bars instead of 1; recorded backtests and engine fingerprints taken at 3 are not comparable. (ADR-045)
+- `ALERT_DISPLAY_TZ` (`FOJ_ALERT_TZ`) now defaults to `Africa/Lagos` instead of `UTC`, matching `.env.example` and the VPS behaviour. It is the fallback for chats without a `/timezone` preference.
+- `tools/make_dump.py` no longer walks `.foj-*` backup folders; the dump manifest reports how many were skipped.
+
+### Fixed
+- `strategy/target.py` and `README.md` said the H4 swing lookback was 3 while `strategy/config.py` sets 8. The earlier 2026-12-03 entry and ADR-034 describe the original value of 3 and are left as history; ADR-045 supersedes the value.
+- `tools/make_dump.py` could dump stale copies of live modules from `.foj-*-backup-*` snapshots, so patches anchored on the dump could target a dead version.
+
+---
+
 ## [Unreleased] - 2026-12-03
 
 ### Added

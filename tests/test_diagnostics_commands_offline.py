@@ -65,7 +65,8 @@ def test_quality_falls_back_to_persisted_scores(monkeypatch, subscriber_access):
     update, message = make_update()
     asyncio.run(diagnostics_cmd.quality_cmd(update, make_context(["EURUSD"])))
     assert "Persisted setup scores" in message.replies[0][0]
-    assert "72/85" in message.replies[0][0]
+    assert "Stored raw score" in message.replies[0][0]
+    assert "72.0" in message.replies[0][0]
 
 
 def test_regime_uses_closed_h4_candles(monkeypatch, subscriber_access):

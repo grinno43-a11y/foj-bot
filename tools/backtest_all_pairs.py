@@ -51,6 +51,7 @@ from strategy.reversal import detect_reversal_bias
 from strategy.pipeline import (
     _state_at, _regime_allows, _find_ultimate_sweep,
     _invalidation_confirmed_at, _effective_pip_size,
+    _h1_mitigation_confirmed_at,
 )
 
 # ============================================================
@@ -423,26 +424,55 @@ def _process_symbol_inner(payload):
             funnel["invalidated_before_departure"] += 1
             continue
 
-        regime_at_dep = _state_at(h4_states, h4, departure_time)
-        regime_str = regime_at_dep.value if regime_at_dep else "UNKNOWN"
+        departure_eval_time = pd.to_datetime(departure_time) + pd.Timedelta(hours=4)
+        mitigation_eval_time = _h1_mitigation_confirmed_at(ob, h1)
+        if args.regime_at in ("mitigation", "both"):
+            eval_time = mitigation_eval_time
+        else:
+            eval_time = departure_eval_time
+        if args.regime_at in ("mitigation", "both") and mitigation_eval_time is None:
+            funnel["no_h1_sweep"] += 1
+            continue
+        if eval_time is None:
+            continue
+
+        regime_at_dep = _state_at(h4_states, h4, departure_eval_time)
+        regime_at_mit = _state_at(h4_states, h4, mitigation_eval_time)
+        regime_str = regime_at_mit.value if regime_at_mit else "UNKNOWN"
 
         reversal_ctx = None
         if not args.no_reversal:
             reversal_ctx = detect_reversal_bias(
-                d1, h4, as_of_time=departure_time,
+                d1, h4, as_of_time=eval_time,
                 expiry_days=DAILY_REVERSAL_EXPIRY_DAYS,
                 ext_lookback=EXTERNAL_SWING_LOOKBACK,
             )
 
-        if args.regime != "none" and args.regime_at in ("mitigation", "both"):
-            if not _regime_allows(regime_at_dep, ob.direction, args.regime):
+        # Opposite-direction OBs remain blocked by the H4 structural bias
+        # until the existing DRD detector confirms that reversal direction.
+        if regime_at_dep in (StructureState.BULLISH, StructureState.BEARISH):
+            if regime_at_dep.value != ob.direction.value:
                 if reversal_ctx is None or reversal_ctx.bias != ob.direction.value:
                     counters["trend_filtered"] += 1
                     funnel["trend_filtered"] += 1
                     continue
                 counters["reversal_overrides"] += 1
 
-        pts_before = [p for p in h4_swings if _known_before(p, departure_time)]
+        states_to_check = []
+        if args.regime_at in ("departure", "both"):
+            states_to_check.append(regime_at_dep)
+        if args.regime_at in ("mitigation", "both"):
+            states_to_check.append(regime_at_mit)
+        rejected = [state for state in states_to_check
+                    if not _regime_allows(state, ob.direction, args.regime)]
+        if args.regime != "none" and rejected:
+            if reversal_ctx is None or reversal_ctx.bias != ob.direction.value:
+                counters["trend_filtered"] += 1
+                funnel["trend_filtered"] += 1
+                continue
+            counters["reversal_overrides"] += 1
+
+        pts_before = [p for p in h4_swings if _known_before(p, departure_eval_time)]
         range_high, range_low = find_h4_range(pts_before)
         if range_high is None or range_low is None:
             funnel["no_h4_range"] += 1
@@ -634,7 +664,7 @@ def parse_args():
                    help="Symbol group: forex|crypto|indices|commodities|all. Skips the menu.")
     p.add_argument("--regime", choices=["none", "no_ranging", "direction_match"],
                    default=REGIME_MODE)
-    p.add_argument("--regime-at", choices=["mitigation", "cisd", "both"],
+    p.add_argument("--regime-at", choices=["departure", "mitigation", "both"],
                    default=REGIME_AT)
     p.add_argument("--no-arrays", action="store_true", default=not FILTER_BAD_ARRAYS)
     p.add_argument("--no-reversal", action="store_true",

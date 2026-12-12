@@ -34,7 +34,7 @@ from strategy.setup_identity import (
     SetupState, make_setup_id, norm_time, halfway_price, halfway_reached,
     select_protected_setup_ids,
 )
-from bot.notifier import render_notification
+from bot.notifier import render_notification, display_zone_for
 from strategy.timing import entry_monitoring_bars, cisd_confirmation_time
 
 _store: Optional[SetupStore] = None
@@ -105,10 +105,21 @@ def unsubscribe(store: SetupStore, chat_id: int) -> bool:
 # ============================================================
 # DATA
 # ============================================================
-def _drop_forming(df: pd.DataFrame) -> pd.DataFrame:
-    if df is None or len(df) <= 1:
+def _drop_forming(df: pd.DataFrame, timeframe: str = "M15", *, now=None) -> pd.DataFrame:
+    """Defensively remove only candles that have not actually closed.
+
+    The provider returns raw bars; lifecycle enforces closed-bar inputs here.
+    run_pipeline and the H4 diagnostic tools apply the same rule via
+    data.market_data._closed_candles. Never blindly drop the last row.
+    """
+    if df is None or df.empty:
         return pd.DataFrame(columns=["time", "open", "high", "low", "close"])
-    return df.iloc[:-1].reset_index(drop=True)
+    minutes = {"H4": 240, "H1": 60, "M15": 15, "M1": 1, "D1": 1440}.get(str(timeframe).upper())
+    if minutes is None:
+        raise ValueError(f"Unsupported timeframe: {timeframe}")
+    opens = pd.to_datetime(df["time"], utc=True)
+    current = pd.Timestamp.now(tz="UTC") if now is None else pd.to_datetime(now, utc=True)
+    return df.loc[(opens + pd.Timedelta(minutes=minutes) <= current).to_numpy()].reset_index(drop=True)
 
 
 def _empty_bars() -> pd.DataFrame:
@@ -118,14 +129,14 @@ def _empty_bars() -> pd.DataFrame:
 def _fetch(symbol: str, scan_stage: str = "M15"):
     """Fetch only the timeframes required by the current lifecycle stage."""
     stage = str(scan_stage).upper()
-    h4 = _drop_forming(get_candles(symbol, "H4", 500))
-    h1 = (_drop_forming(get_candles(symbol, "H1", 8000))
+    h4 = _drop_forming(get_candles(symbol, "H4", 500), "H4")
+    h1 = (_drop_forming(get_candles(symbol, "H1", 8000), "H1")
           if stage in {"H1", "M15"} else _empty_bars())
-    m15 = (_drop_forming(get_candles(symbol, "M15", 20000))
+    m15 = (_drop_forming(get_candles(symbol, "M15", 20000), "M15")
            if stage == "M15" else _empty_bars())
     # D1 is only consumed by reversal filtering.
     if cfg.REGIME_MODE != "none" and cfg.ALLOW_REVERSAL_OVERRIDE:
-        d1 = _drop_forming(get_candles(symbol, "D1", 100))
+        d1 = _drop_forming(get_candles(symbol, "D1", 100), "D1")
     else:
         d1 = _empty_bars()
     return h4, h1, m15, d1
@@ -156,11 +167,9 @@ def _walk_entry(bars: pd.DataFrame, direction, entry: float, sl: float, tp: floa
     is_bull = direction == OBDirection.BULLISH or str(getattr(direction, "value", direction)).upper() == "BULLISH"
     entry, sl, tp = float(entry), float(sl), float(tp)
     half = halfway_price(direction, entry, tp)
-
     for row in bars.itertuples():
         t = pd.Timestamp(row.time)
         hi, lo = float(row.high), float(row.low)
-
         if not filled:
             if invalid_at is not None and t > invalid_at:
                 out.append((
@@ -182,12 +191,10 @@ def _walk_entry(bars: pd.DataFrame, direction, entry: float, sl: float, tp: floa
                     ))
                     return out
                 continue
-
         if not half_done and halfway_reached(direction, entry, tp, hi, lo):
             half_done = True
             out.append((SetupState.TARGET_50_PERCENT, t,
                         {"halfway_price": half, "halfway_hit": 1}, None))
-
         if (lo <= sl) if is_bull else (hi >= sl):
             out.append((SetupState.STOP_LOSS_HIT, t,
                         {"exit_time": norm_time(t)}, None))
@@ -209,7 +216,6 @@ def _trace_events(trace, h4: pd.DataFrame, m15: pd.DataFrame) -> list[tuple]:
     ev: list[tuple] = []
     if trace.confirmation_time is None:
         return ev
-
     conf = pd.Timestamp(trace.confirmation_time)
     ev.append((SetupState.NEW_OB, conf, {}, None))
 
@@ -263,7 +269,6 @@ def _trace_events(trace, h4: pd.DataFrame, m15: pd.DataFrame) -> list[tuple]:
             "tp_price": float(sig.tp_price),
             "rr": float(sig.rr),
         }, None))
-
         invalid_at = None
         if trace.invalidation_index is not None:
             try:
@@ -348,12 +353,13 @@ def _emit(store: SetupStore, sid: str, state, t, fields: dict, note, chats: list
 
     Returns (alerts_enqueued, suppressed_as_stale). The state transition is
     always recorded, so a suppressed event is never re-evaluated or replayed.
+    Each recipient's body is rendered in that chat's display timezone
+    (prefs:display_tz, ADR-046), falling back to cfg.ALERT_DISPLAY_TZ.
     """
     fields = {k: v for k, v in fields.items() if v is not None}
     row = store.get(sid) or {}
     label, candle_open, tf, known_at = _event_meta(state, t, trade_tf)
     allowed, late = _alert_gate(known_at, protected, now if now is not None else _utc_now())
-
     merged = dict(row)
     merged.update(fields)
     merged["setup_id"] = sid
@@ -366,15 +372,14 @@ def _emit(store: SetupStore, sid: str, state, t, fields: dict, note, chats: list
         merged["event_tf"] = tf
     if late is not None:
         merged["late_minutes"] = late
-
     deliver = bool(chats) and allowed
-    body = render_notification(merged, state.value, note) if deliver else None
-
     # No chat_id/body are passed to advance(); enqueue remains explicit.
     accepted = store.advance(sid, state, event_time=t, **fields)
     enqueued = 0
     if accepted and deliver and not bool(row.get("seeded")):
         for cid in chats:
+            body = render_notification(merged, state.value, note,
+                                       zone=display_zone_for(store, cid))
             if store.enqueue(sid, state.value, t, cid, body):
                 enqueued += 1
     suppressed = bool(accepted and chats and not allowed and not bool(row.get("seeded")))
@@ -390,7 +395,7 @@ def _protected_ids(symbol: str, result, h4: pd.DataFrame) -> tuple[set[str], str
     bias = "NONE"
     try:
         if cfg.REVERSAL_ALLOWED and h4 is not None and len(h4):
-            d1 = _drop_forming(get_candles(symbol, "D1", 100))
+            d1 = _drop_forming(get_candles(symbol, "D1", 100), "D1")
             if not d1.empty:
                 as_of = pd.Timestamp(h4.iloc[-1]["time"]) + pd.Timedelta(minutes=cfg.H4_BAR_MINUTES)
                 bias = detect_reversal_bias(
@@ -418,7 +423,6 @@ def _record(symbol: str, result, h4, m15, store: SetupStore, *,
     protected: set[str] = set()
     if chats:
         protected, _bias = _protected_ids(symbol, result, h4)
-
     for trace in result.traces:
         if trace.confirmation_time is None:
             continue
@@ -434,20 +438,19 @@ def _record(symbol: str, result, h4, m15, store: SetupStore, *,
             ob_low=float(trace.ob_low),
             tracking_tier=getattr(trace, "tracking_tier", "HOT"),
             cisd_time=norm_time(getattr(getattr(trace, "signal", None), "cisd", None).cisd_bar_time)
-                if getattr(getattr(trace, "signal", None), "cisd", None) is not None else None,
+            if getattr(getattr(trace, "signal", None), "cisd", None) is not None else None,
             market_regime=getattr(getattr(trace, "signal", None), "market_regime", None),
             signal_score=getattr(getattr(trace, "signal", None), "quality_score", None),
             news_risk=getattr(getattr(trace, "signal", None), "news_risk", None),
             news_context=getattr(getattr(trace, "signal", None), "news_context", None),
         )
-
         trace_signal = getattr(trace, "signal", None)
         suppress_signal = bool(
             trace_signal is not None and (
                 (getattr(cfg, "NEWS_BLOCK_ENABLED", False)
                  and getattr(trace_signal, "news_risk", "") == "BLOCKED")
                 or float(getattr(trace_signal, "quality_score", 0.0) or 0.0)
-                    < getattr(cfg, "SIGNAL_MIN_SCORE", 0)
+                < getattr(cfg, "SIGNAL_MIN_SCORE", 0)
             )
         )
         for state, t, fields, note in sorted(_trace_events(trace, h4, m15),
@@ -468,7 +471,6 @@ def _record(symbol: str, result, h4, m15, store: SetupStore, *,
                                   protected=followed)
             enqueued += sent
             suppressed += int(dropped)
-
     if suppressed:
         print(f"  [{symbol}] {suppressed} stale event(s) recorded silently "
               f"(older than {cfg.ALERT_MAX_EVENT_AGE_MINUTES} min, not a protected OB).", flush=True)
@@ -482,26 +484,21 @@ def process_symbol(symbol: str, scan_stage: str = "M15"):
     """Run historical bootstrap once, then use the normal adaptive scan stage."""
     sym = str(symbol).upper()
     stage = str(scan_stage).upper()
-
     store = get_store()
     if store is None:
         raise RuntimeError(f"{sym}: lifecycle database unavailable; refusing to report scan success")
-
     bootstrap = store.get_meta(_bootstrap_key(sym)) != "1"
     fetch_stage = "M15" if bootstrap else stage
     h4, h1, m15, d1 = _fetch(sym, fetch_stage)
-
     if h4.empty:
         raise RuntimeError(f"{sym}: insufficient closed H4 data")
     if fetch_stage in {"H1", "M15"} and h1.empty:
         raise RuntimeError(f"{sym}: insufficient closed H1 data for {fetch_stage} stage")
     if fetch_stage == "M15" and m15.empty:
         raise RuntimeError(f"{sym}: insufficient closed M15 data for bootstrap/M15 stage")
-
     reference_frame = m15 if not m15.empty else (h1 if not h1.empty else h4)
     ref = float(reference_frame.iloc[-1]["close"])
     pip = _effective_pip_size(sym, ref)
-
     result = run_pipeline_on_data(
         sym, h4, h1, m15, d1,
         pip_size=pip, sl_buffer=pip,

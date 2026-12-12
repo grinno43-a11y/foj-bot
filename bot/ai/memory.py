@@ -3,8 +3,12 @@ bot/ai/memory.py
 
 Two-tier AI memory.
 
-SHORT-TERM  rolling transcript in state.AI_CHAT_HISTORY (RAM, capped)
-LONG-TERM   nickname + notes in SetupStore.meta under ai:*:<chat_id>
+SHORT-TERM  rolling transcript in state.AI_CHAT_HISTORY (RAM, capped; not portable)
+LONG-TERM   provider-independent nickname + notes in SetupStore.meta under ai:*:<chat_id>
+
+The durable memory block is injected into every provider request. We deliberately
+do not persist a duplicate full transcript: provider APIs do not magically share
+conversation state, and only explicit durable memories should survive a switch.
 
 NICKNAME CASING — ADR-015 applied to identity
 ---------------------------------------------
@@ -26,7 +30,7 @@ from typing import Optional
 
 import bot.state as state
 
-MAX_HISTORY_MESSAGES = 30
+MAX_HISTORY_EXCHANGES = 15
 
 _store = None
 _store_failed = False
@@ -63,6 +67,33 @@ def append_history(chat_id: int, role: str, content: str) -> None:
     hist.append({"role": role, "content": content})
     if len(hist) > MAX_HISTORY_MESSAGES:
         del hist[: len(hist) - MAX_HISTORY_MESSAGES]
+
+
+
+
+def append_exchange(chat_id: int, user_content: str, assistant_content: str) -> None:
+    """Append one completed user/assistant turn as an indivisible unit.
+
+    The short-term transcript remains process-local. Only complete exchanges
+    are retained, so a failed provider request cannot leave an orphan user turn
+    that later providers mistake for a completed conversation.
+    """
+    if not user_content or not assistant_content:
+        return
+    hist = state.AI_CHAT_HISTORY.setdefault(chat_id, [])
+    # Normalize any legacy/incomplete in-memory entries to complete user/assistant
+    # pairs before adding the new exchange.
+    pairs = []
+    for index in range(0, len(hist) - 1, 2):
+        user_msg, assistant_msg = hist[index:index + 2]
+        if user_msg.get("role") == "user" and assistant_msg.get("role") == "assistant":
+            pairs.append((user_msg, assistant_msg))
+    pairs.append((
+        {"role": "user", "content": user_content},
+        {"role": "assistant", "content": assistant_content},
+    ))
+    kept = pairs[-MAX_HISTORY_EXCHANGES:]
+    state.AI_CHAT_HISTORY[chat_id] = [message for pair in kept for message in pair]
 
 
 def clear_history(chat_id: int) -> None:

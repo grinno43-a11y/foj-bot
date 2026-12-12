@@ -22,6 +22,7 @@ from bot import history_cmd
 from bot import replay_cmd
 from bot import intelligence_cmd
 from bot import diagnostics_cmd
+from bot import timezone_cmd
 
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -406,6 +407,7 @@ async def _post_init(app):
         BotCommand("lastscan", "Last scan details"),
         BotCommand("alerts", "Manage signal notifications"),
         BotCommand("preferences", "Choose notification categories"),
+        BotCommand("timezone", "Set your display timezone"),
         BotCommand("history", "View persisted setup history"),
         BotCommand("notifications", "View your notification history"),
         BotCommand("stats", "View persisted setup analytics"),
@@ -527,6 +529,7 @@ def main():
     app.add_handler(CommandHandler("instruments", handlers.instruments_cmd))
     app.add_handler(CommandHandler("alerts", alerts_cmd))
     app.add_handler(CommandHandler("preferences", preferences_cmd))
+    app.add_handler(CommandHandler("timezone", timezone_cmd.timezone_cmd))
     app.add_handler(CommandHandler("history", history_cmd.history_cmd))
     app.add_handler(CommandHandler("notifications", history_cmd.notifications_cmd))
     app.add_handler(CommandHandler("stats", history_cmd.stats_cmd))

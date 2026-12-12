@@ -9,6 +9,7 @@ from strategy.entries.base import MODEL_FVG, MODEL_INDUCEMENT, MODEL_OB
 from strategy.liquidity import H1SweepOfPullback
 from strategy.order_blocks import OBDirection, OrderBlock
 from strategy.target import TargetLiquidity
+import strategy.config as cfg
 
 SETUP_MODEL_OB_MITIGATION = "H4_OB_MITIGATION"
 SETUP_MODEL_LIQUIDITY_SWEEP = "H4_LIQUIDITY_SWEEP"
@@ -88,7 +89,8 @@ class Signal:
         if self.ob and self.ob.time is not None:
             import pandas as pd
             try:
-                formatted = pd.to_datetime(self.ob.time).strftime("%Y-%m-%d %H:%M")
+                from utils.time import format_display_time
+                formatted = format_display_time(pd.to_datetime(self.ob.time))
                 ob_time_str = f"\nOB Candle:  {formatted}"
             except Exception:
                 ob_time_str = f"\nOB Candle:  {self.ob.time}"
@@ -103,7 +105,7 @@ class Signal:
             f"Take Profit: {self.tp_price:.5f}\n"
             f"R:R = 1:{self.rr:.2f}\n"
             f"Confirmation: {self.confirmation}"
-            + f"\nSignal Quality: {self.quality_grade} ({self.quality_score:.1f}/85)"
+            + f"\nSignal Quality: {self.quality_grade} ({(self.quality_score / max(float(cfg.SIGNAL_SCORE_MAX), 1.0) * 100.0):.0f}/100)"
             + (f"\nMarket Regime: {self.market_regime}" if self.market_regime else "")
             + (f"\nNews Risk: {self.news_risk}" if self.news_risk else "")
             + (f"\nNews Context: {self.news_context}" if self.news_context else "")

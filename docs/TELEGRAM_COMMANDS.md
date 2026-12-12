@@ -25,6 +25,7 @@
 | `/ask QUESTION` | Ask the FOJ AI trading assistant using the same evidence-aware chat workflow |
 | `/alerts` | Subscribe or unsubscribe from lifecycle alerts |
 | `/preferences` | Configure notification categories |
+| `/timezone [ZONE\|status\|clear]` | Choose the timezone used to display alerts in this chat |
 | `/watchlist` | Show the shared watchlist |
 | `/pairs` | List watched symbols |
 | `/instruments` | Browse the instrument catalogue |

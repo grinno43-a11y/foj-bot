@@ -32,6 +32,7 @@ def test_score_preserves_v2_weights_and_exposes_auditable_components():
     assert sum(result["components"].values()) == result["raw_score"]
     assert result["rules_version"] == "foj-v2.2"
     assert result["max_score"] == 80.0
+    assert result["score_percent"] == 95.0
 
 
 @pytest.mark.parametrize(("direction", "regime", "points", "reason"), [
@@ -72,6 +73,7 @@ def test_score_is_clamped_and_grade_bands_are_deterministic():
     assert perfect["raw_score"] == 80.0
     assert perfect["score"] == 80.0
     assert perfect["max_score"] == 80.0
+    assert perfect["score_percent"] == 100.0
     assert perfect["grade"] == "A"
 
     no_evidence = score_signal(signal(rr=0, ob=None, h1_sweep=None, cisd=None),
@@ -79,6 +81,7 @@ def test_score_is_clamped_and_grade_bands_are_deterministic():
     assert no_evidence["raw_score"] == 0.0
     assert no_evidence["score"] == 0.0
     assert no_evidence["grade"] == "D"
+    assert no_evidence["score_percent"] == 0.0
 
 
 def test_malformed_context_objects_are_safe_and_neutral():
