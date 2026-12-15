@@ -118,8 +118,9 @@ async def execute_subset_scan(context, chat_id, requested, status_msg, scan_stat
                     seen_keys.add(key)
                     temporary_keys.add(key)
                     temporary_signals.append(signal)
-            except Exception as exc:
-                errors.append((symbol, str(exc)))
+            except Exception:
+                logger.exception("scan %s failed", symbol)
+                errors.append((symbol, "scan failed"))
 
             await safe_edit(
                 context.bot, chat_id, status_msg.message_id,
@@ -159,8 +160,8 @@ async def execute_subset_scan(context, chat_id, requested, status_msg, scan_stat
                 summary += f"\n• {symbol}: {message[:150]}"
         await safe_edit(context.bot, chat_id, status_msg.message_id, summary)
 
-    except Exception as exc:
-        print(f"SUBSET SCAN ERROR: {exc}")
-        await safe_send(context.bot, chat_id, f"❌ Scan encountered an unexpected error: {exc}")
+    except Exception:
+        logger.exception("SUBSET SCAN ERROR")
+        await safe_send(context.bot, chat_id, "❌ Scan encountered an unexpected error")
     finally:
         finish_scan(scan_state)

@@ -1,0 +1,2 @@
+run_id,logged_at,engine,window_start,window_end,min_rr,max_rr,enabled_models,risk_mode,risk_amount,start_balance,assets,pairs_ok,signals,trades,wins,losses,win_pct,pf,expectancy_r,net_r,net_pct,max_dd_pct,sharpe_ann,sortino_corr,miss_rate,expired_invalid,missed_target,span_days,status,path
+20261214-140035_foj,2026-12-14T14:00:35,foj,2026-01-01,2026-12-14,3.0,0.0,M15_OB,FIXED,250.0,10000.0,28,28,147,101,11,90,10.891089,1.302071,0.269172,27.186409,67.966023,29.474366,0.675266,3.1056,0.040816,2,6,311,complete,reports/backtests/20261214-140035_foj

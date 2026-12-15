@@ -69,7 +69,7 @@ async def _outbox_loop(app):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            print(f"outbox loop error: {type(exc).__name__}: {exc}", flush=True)
+            logger.exception("outbox loop error")
         await asyncio.sleep(OUTBOX_POLL_SECONDS)
 
 
@@ -118,7 +118,7 @@ async def _autoscan_loop(app):
                     )
                 except Exception as exc:
                     _SCAN_FAILURES[sym] = _SCAN_FAILURES.get(sym, 0) + 1
-                    print(f"autoscan {sym} [{stage}]: {type(exc).__name__}: {exc}", flush=True)
+                    logger.exception("autoscan %s [%s] failed", sym, stage)
                     if _SCAN_FAILURES[sym] >= 3:
                         from bot.notifier import send_admin_alert
                         await send_admin_alert(
@@ -167,7 +167,7 @@ async def _fast_monitor_loop(app):
                 try:
                     await _run_fast(sym)
                 except Exception as exc:
-                    print(f"fast monitor {sym}: {type(exc).__name__}: {exc}", flush=True)
+                    logger.exception("fast monitor %s failed", sym)
             await asyncio.sleep(cfg.FAST_MONITOR_POLL_SECONDS)
         except asyncio.CancelledError:
             raise
@@ -238,7 +238,7 @@ async def _economic_calendar_loop(app):
             await asyncio.sleep(cfg.ECONOMIC_CALENDAR_POLL_SECONDS)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception:
             logger.exception("Economic calendar worker error")
             await asyncio.sleep(60)
 

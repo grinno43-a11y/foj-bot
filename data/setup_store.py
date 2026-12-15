@@ -5,7 +5,7 @@ import os
 import sqlite3
 import threading
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -204,6 +204,7 @@ class SetupStore:
         with self._lock, self._conn:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(_SCHEMA)
             # In-place migration for databases created before hot/cold OB tiers.
             columns = {r[1] for r in self._conn.execute("PRAGMA table_info(setups)")}

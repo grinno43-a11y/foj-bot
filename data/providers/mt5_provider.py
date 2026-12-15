@@ -14,9 +14,12 @@ UTC convention for cross-timeframe comparisons.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 
 import pandas as pd
 import time
+
+logger = logging.getLogger(__name__)
 try:
     import MetaTrader5 as mt5          # native Windows
 except ImportError:
@@ -55,7 +58,9 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "NATGAS": ("NATGAS.CMD", "NATGAS", "GAS"),
 }
 
-_SUFFIXES = ("", "m", ".m", "pro", ".pro", "i", ".i", "c", ".c")
+# Order matters: empty suffix first (Dukascopy/standard), then configured MT5_SUFFIX, then common variants.
+# MT5_SUFFIX is injected at runtime in resolve_symbol() if set.
+_SUFFIXES = ("", "m", ".m", "pro", ".pro", "i", ".i", "c", ".c", "raw", ".raw", "ecn", ".ecn", "vip", ".vip")
 
 
 class MT5Provider(DataProvider):
@@ -76,9 +81,9 @@ class MT5Provider(DataProvider):
                 "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
             return connected
-        except Exception as exc:
-            self.last_health = {"connected": False, "trade_allowed": False,
-                                "error": f"{type(exc).__name__}: {exc}"[:240]}
+        except Exception:
+            logger.exception("MT5 health check failed")
+            self.last_health = {"connected": False, "trade_allowed": False}
             return False
 
     def initialize(self) -> None:
@@ -95,8 +100,9 @@ class MT5Provider(DataProvider):
                     self._initialized = True
                     return
                 last_error = mt5.last_error()
-            except Exception as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
+            except Exception:
+                logger.exception("MT5 initialization attempt failed")
+                last_error = "initialization exception"
             self._initialized = False
         raise RuntimeError(f"MT5 initialization/recovery failed after 3 attempts: {last_error}")
 

@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 import strategy.config as cfg
 from data.market_data import get_candles
@@ -35,6 +38,7 @@ from strategy.setup_identity import (
     select_protected_setup_ids,
 )
 from bot.notifier import render_notification, display_zone_for
+from bot.events import bus, Events
 from strategy.timing import entry_monitoring_bars, cisd_confirmation_time
 
 _store: Optional[SetupStore] = None
@@ -52,8 +56,8 @@ def get_store() -> Optional[SetupStore]:
         return None
     try:
         _store = SetupStore()
-    except Exception as exc:
-        print(f"⚠️ lifecycle: SetupStore unavailable ({exc}); alerts disabled.")
+    except Exception:
+        logger.exception("SetupStore unavailable; alerts disabled")
         _store_failed = True
     return _store
 
@@ -383,6 +387,22 @@ def _emit(store: SetupStore, sid: str, state, t, fields: dict, note, chats: list
             if store.enqueue(sid, state.value, t, cid, body):
                 enqueued += 1
     suppressed = bool(accepted and chats and not allowed and not bool(row.get("seeded")))
+
+    # Emit lifecycle event for subscribers (webhooks, dashboard, etc.)
+    if accepted:
+        bus.emit(Events.LIFECYCLE, {
+            "setup_id": sid,
+            "symbol": merged.get("symbol"),
+            "direction": merged.get("direction"),
+            "state": str(getattr(state, "value", state)),
+            "event_time": norm_time(t),
+            "fields": fields,
+            "note": note,
+            "protected": protected,
+            "delivered": deliver,
+            "suppressed": suppressed,
+        })
+
     return enqueued, suppressed
 
 
@@ -403,8 +423,8 @@ def _protected_ids(symbol: str, result, h4: pd.DataFrame) -> tuple[set[str], str
                     expiry_days=cfg.DAILY_REVERSAL_EXPIRY_DAYS,
                     ext_lookback=cfg.EXTERNAL_SWING_LOOKBACK,
                 ).bias
-    except Exception as exc:
-        print(f"  [{symbol}] reversal check skipped: {type(exc).__name__}: {exc}", flush=True)
+    except Exception:
+        logger.exception("reversal check skipped for %s", symbol)
         bias = "NONE"
     ids = select_protected_setup_ids(symbol, list(getattr(result, "traces", []) or []),
                                      reversal_bias=bias)
@@ -478,6 +498,103 @@ def _record(symbol: str, result, h4, m15, store: SetupStore, *,
 
 
 # ============================================================
+# ORPHAN RECONCILIATION
+# ============================================================
+def _reconcile_orphaned_setups(symbol: str, result, store: SetupStore) -> int:
+    """Invalidate non-terminal setups the pipeline no longer tracks.
+
+    Market-based reconciliation (deliberately NO time-based expiry): the
+    pipeline only re-evaluates OBs inside its H4 scan window (~500 bars, ~83
+    days). A setup whose OB has fallen outside that window is never re-emitted
+    as a trace, so a market break that happened after it was persisted is never
+    recorded and the row lingers as "active" forever (the stale-setup replay
+    bug). Here we walk deep closed H4 history from each orphan's OB time and
+    apply the exact invalidation rule used by the pipeline -- a close beyond the
+    STORED zone (close < ob.low for bullish, close > ob.high for bearish). If
+    the market confirmed the break, transition to INVALIDATED silently; if the
+    zone is still intact the setup remains live, however old it is.
+
+    Returns the number of setups invalidated.
+    """
+    if result is None or not getattr(result, "traces", None):
+        return 0
+    # Match by zone identity (direction + OB time), not the full setup_id: the
+    # pipeline recomputes confirmation_time each scan, so a re-anchored OB keeps
+    # its zone identity even when its setup_id hash changes. Matching by the
+    # zone avoids falsely orphaning a row the pipeline still tracks.
+    tracked: set[tuple[str, str]] = {
+        (str(t.direction).upper(), norm_time(t.ob_time) or "")
+        for t in result.traces if t.confirmation_time is not None
+    }
+    orphans = [
+        r for r in store.active_setups(symbol)
+        if (str(r.get("direction", "")).upper(), norm_time(r.get("ob_time")) or "")
+        not in tracked
+    ]
+    if not orphans:
+        return 0
+
+    try:
+        ob_times = [pd.Timestamp(r["ob_time"]) for r in orphans if r.get("ob_time")]
+        if not ob_times:
+            return 0
+        start = min(ob_times) - pd.Timedelta(days=2)
+        end = pd.Timestamp(datetime.now(timezone.utc))
+        deep = _drop_forming(
+            get_candles(symbol, "H4", 6000, start_date=start.to_pydatetime(),
+                        end_date=end.to_pydatetime()), "H4"
+        )
+    except Exception:
+        logger.exception("%s: orphan reconciliation history fetch failed", symbol)
+        return 0
+    if deep is None or deep.empty:
+        return 0
+
+    invalidated = 0
+    for row in orphans:
+        sid = row["setup_id"]
+        try:
+            ob_time = pd.Timestamp(row["ob_time"])
+            is_bull = str(row.get("direction", "")).upper() == "BULLISH"
+            ob_high = float(row.get("ob_high") or 0.0)
+            ob_low = float(row.get("ob_low") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        hit = None
+        for c in deep[deep["time"] >= ob_time].itertuples():
+            if (is_bull and c.close < ob_low) or (not is_bull and c.close > ob_high):
+                hit = c
+                break
+        if hit is None:
+            # Zone never broken: keep it live. No time-based expiry.
+            continue
+        accepted = store.advance(
+            sid, SetupState.INVALIDATED,
+            event_time=pd.Timestamp(hit.time),
+            exit_reason="H4_CLOSED_BEYOND_ZONE",
+            exit_time=norm_time(hit.time),
+        )
+        if accepted:
+            invalidated += 1
+            bus.emit(Events.LIFECYCLE, {
+                "setup_id": sid,
+                "symbol": symbol,
+                "direction": row.get("direction"),
+                "state": SetupState.INVALIDATED.value,
+                "event_time": norm_time(hit.time),
+                "fields": {"exit_reason": "H4_CLOSED_BEYOND_ZONE"},
+                "note": "Orphaned zone invalidated by market structure (beyond scan window).",
+                "protected": False,
+                "delivered": False,
+                "suppressed": True,
+            })
+    if invalidated:
+        print(f"  [{symbol}] reconciled {invalidated} orphaned setup(s) "
+              f"invalidated by market structure.", flush=True)
+    return invalidated
+
+
+# ============================================================
 # PUBLIC ENTRY POINT
 # ============================================================
 def process_symbol(symbol: str, scan_stage: str = "M15"):
@@ -533,6 +650,7 @@ def process_symbol(symbol: str, scan_stage: str = "M15"):
     # persistence and seed-release work succeeds.
     try:
         _record(sym, result, h4, m15, store, notify=not bootstrap)
+        _reconcile_orphaned_setups(sym, result, store)
         if bootstrap:
             _release_active_seeded_setups(sym, store)
             store.set_meta(_bootstrap_key(sym), "1")
@@ -540,6 +658,7 @@ def process_symbol(symbol: str, scan_stage: str = "M15"):
         from strategy.setup_identity import now_iso
         store.set_meta(f"health:last_scan:{sym}", now_iso())
     except Exception as exc:
+        logger.exception("%s: lifecycle persistence/enqueue failed", sym)
         raise RuntimeError(
             f"{sym}: lifecycle persistence/enqueue failed: {type(exc).__name__}: {exc}"
         ) from exc
@@ -570,4 +689,32 @@ def process_symbol(symbol: str, scan_stage: str = "M15"):
     result.signals = accepted
     result.stage_counts["live_signals"] = len(result.signals)
     result.stage_counts["news_blocked_or_low_score"] = pre_intelligence_count - len(result.signals)
+
+    # Emit scan complete event
+    bus.emit(Events.SCAN_COMPLETE, {
+        "symbol": sym,
+        "stage": stage,
+        "bootstrap": bootstrap,
+        "traces_found": len(result.traces or []),
+        "signals_generated": len(result.signals or []),
+        "stage_counts": result.stage_counts,
+    })
+
+    # Emit signal events for each live signal
+    for signal in (result.signals or []):
+        bus.emit(Events.SIGNAL_GENERATED, {
+            "symbol": sym,
+            "direction": str(getattr(signal, "direction", "")),
+            "entry_model": getattr(signal, "entry_model", None),
+            "entry_price": float(getattr(signal, "entry_price", 0.0)),
+            "sl_price": float(getattr(signal, "sl_price", 0.0)),
+            "tp_price": float(getattr(signal, "tp_price", 0.0)),
+            "rr": float(getattr(signal, "rr", 0.0)),
+            "quality_score": float(getattr(signal, "quality_score", 0.0)),
+            "quality_grade": getattr(signal, "quality_grade", "D"),
+            "market_regime": getattr(signal, "market_regime", None),
+            "news_risk": getattr(signal, "news_risk", None),
+            "cisd_time": getattr(getattr(signal, "cisd", None), "cisd_bar_time", None),
+        })
+
     return result

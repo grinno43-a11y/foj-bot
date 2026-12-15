@@ -87,8 +87,8 @@ def health_check() -> bool:
         if _provider is not None and not _provider_health_ok(_provider):
             _recover_data_provider()
         return _provider_health_ok(_get())
-    except Exception as exc:
-        logger.warning("MT5 health check failed: %s: %s", type(exc).__name__, exc)
+    except Exception:
+        logger.exception("MT5 health check failed")
         return False
 
 
@@ -153,7 +153,7 @@ def get_candles(symbol: str, timeframe: str, count: int = 1000,
             provider = _get()
             df = provider.get_candles(symbol, timeframe, count,
                                       start_date=start_date, end_date=end_date)
-        except Exception as exc:
+        except Exception:
             last_err = exc
             df = None
             if _is_terminal_error(exc) or "disconnected" in str(exc).lower():
@@ -161,7 +161,7 @@ def get_candles(symbol: str, timeframe: str, count: int = 1000,
                     logger.warning("%s %s: terminal/IPC fault; attempting provider recovery.",
                                    symbol, timeframe)
                     _recover_data_provider()
-                except Exception as recovery_error:
+                except Exception:
                     last_err = recovery_error
 
         if df is not None and len(df) > 0:
@@ -213,8 +213,8 @@ def get_current_tick(symbol: str) -> dict:
             if _is_terminal_error(exc) or "disconnected" in str(exc).lower():
                 try:
                     _recover_data_provider()
-                except Exception as recovery_error:
-                    last_err = recovery_error
+                except Exception:
+                    last_err = exc
             if attempt == 0:
                 time.sleep(0.25)
     raise RuntimeError(f"Live MT5 tick unavailable for {symbol}: {last_err}") from last_err
