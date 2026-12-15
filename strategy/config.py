@@ -119,7 +119,7 @@ BOT_LABEL = os.getenv("FOJ_BOT_LABEL", "").strip() or "FOJBot"
 WEB_PUBLIC_URL = os.getenv("FOJ_WEB_PUBLIC_URL", "").strip()
 # The web server binds on these, embedded in the bot process.
 WEB_HOST = os.getenv("FOJ_WEB_HOST", "127.0.0.1").strip()
-WEB_PORT = int(os.getenv("FOJ_WEB_PORT", "8080").strip() or "8080")
+WEB_PORT = int(os.getenv("FOJ_WEB_PORT", "30821").strip() or "30821")
 # Secret for signing web session cookies. Generated per-boot if unset, but a
 # stable value is strongly recommended so restarts do not sign everyone out.
 WEB_SESSION_SECRET = os.getenv("FOJ_WEB_SESSION_SECRET", "").strip()
