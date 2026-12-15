@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FOJ's Forge</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%23FF6B00'/><text x='50' y='68' font-size='52' font-family='sans-serif' font-weight='800' fill='white' text-anchor='middle'>F</text></svg>" />
+</head>
+<body>
+
+  <!-- ambient orbs -->
+  <div class="orbs">
+    <div class="orb o1"></div>
+    <div class="orb o2"></div>
+    <div class="orb o3"></div>
+  </div>
+
+  <!-- ============ LOGIN VIEW ============ -->
+  <div id="login-view" class="login-wrap hidden">
+    <div class="glass login-card">
+      <div class="login-logo">F</div>
+      <h1>FOJ's Forge</h1>
+      <p class="sub">Sign in with your Telegram bot</p>
+      <input id="login-code" class="code-input" placeholder="Enter code" maxlength="12" autocomplete="one-time-code" />
+      <div id="login-error" class="login-error"></div>
+      <button id="login-btn" class="btn primary" style="width:100%;justify-content:center;margin-top:14px">Unlock the Forge</button>
+      <p class="login-help">
+        In the Telegram bot, send <code>/login</code> to get a one-time code.<br />
+        Paste it here. Codes are single-use and expire in 5 minutes.
+      </p>
+    </div>
+  </div>
+
+  <!-- ============ APP SHELL ============ -->
+  <div id="shell" class="shell hidden">
+
+    <!-- sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">F</div>
+        <div>
+          <div class="brand-name">FOJ's Forge</div>
+          <div class="brand-tag">Signal Dashboard</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <div class="nav-label">Market</div>
+        <div class="nav-item active" data-view="setups"><span class="ico">📡</span> Active Setups</div>
+        <div class="nav-item" data-view="history"><span class="ico">🕘</span> History</div>
+        <div class="nav-item" data-view="stats"><span class="ico">📊</span> Analytics</div>
+
+        <div class="nav-label">System</div>
+        <div class="nav-item" data-view="status"><span class="ico">🛰️</span> Status</div>
+        <div class="nav-item" data-view="ai"><span class="ico">🤖</span> FOJ AI</div>
+        <div class="nav-item" data-view="admin"><span class="ico">🛡️</span> Admin</div>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-user">Signed in as <b id="side-uid">—</b></div>
+        <button id="logout-btn" class="logout-btn">Sign out</button>
+      </div>
+    </aside>
+
+    <!-- main -->
+    <main class="main">
+      <div class="topbar">
+        <div>
+          <div id="page-title" class="page-title">Active Setups &amp; Signals</div>
+          <div id="page-sub" class="page-sub">Live order-block trades being tracked by FOJ</div>
+        </div>
+        <div class="controls">
+          <div class="tick"><span class="dot"></span><span id="tick-label">live</span></div>
+          <label class="switch" title="Toggle ambient animation">
+            <input type="checkbox" id="anim-toggle" checked />
+            <span class="sw-track"><span class="sw-knob"></span></span>
+            <span>FX</span>
+          </label>
+          <button id="btn-scan" class="btn primary">⚡ Scan all</button>
+          <button id="btn-scanpair" class="btn ghost">Scan pair</button>
+        </div>
+      </div>
+
+      <!-- SETUPS -->
+      <section id="view-setups" class="view">
+        <div id="setups-grid" class="setups"></div>
+      </section>
+
+      <!-- HISTORY -->
+      <section id="view-history" class="view hidden">
+        <div class="glass table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>Symbol</th><th>Dir</th><th>Entry</th><th>Target</th><th>State</th><th>Time</th><th>R:R</th></tr></thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- STATS -->
+      <section id="view-stats" class="view hidden">
+        <div id="kpi-grid" class="grid cols-4"></div>
+      </section>
+
+      <!-- STATUS -->
+      <section id="view-status" class="view hidden">
+        <div class="glass" style="max-width:640px">
+          <div id="status-list"></div>
+        </div>
+      </section>
+
+      <!-- AI -->
+      <section id="view-ai" class="view hidden">
+        <div class="glass chat-shell">
+          <div id="chat-log" class="chat-log"></div>
+          <div class="chat-suggest">
+            <span class="sugg" data-s="Summarise the active setups">Summarise active setups</span>
+            <span class="sugg" data-s="Which symbols are in an entry-ready state?">Entry-ready symbols</span>
+            <span class="sugg" data-s="What's the best RR setup right now?">Best RR setup</span>
+            <span class="sugg" data-s="Give me a market briefing for today">Market briefing</span>
+          </div>
+          <div class="chat-input-row">
+            <textarea id="chat-input" class="chat-input" rows="1" placeholder="Ask FOJ about markets, setups, strategy…"></textarea>
+            <button id="chat-send" class="btn primary">Send</button>
+            <button id="chat-clear" class="btn ghost">Clear</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ADMIN -->
+      <section id="view-admin" class="view hidden">
+        <div class="admin-cols">
+          <div class="glass">
+            <div class="nav-label" style="padding:18px 20px 8px">Subscribers</div>
+            <div id="customers-list"></div>
+          </div>
+          <div class="glass">
+            <div class="nav-label" style="padding:18px 20px 8px">Grant access</div>
+            <div class="form-row">
+              <input id="grant-uid" placeholder="Telegram user ID" />
+              <input id="grant-days" type="number" value="30" min="1" style="max-width:90px" />
+              <button id="grant-btn" class="btn primary">Grant</button>
+            </div>
+            <div style="padding:0 20px 18px;font-size:12px;color:var(--text-faint)">
+              Find a user's ID with <code style="font-family:var(--mono);color:var(--accent)">/myid</code> in the bot.
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-zone"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

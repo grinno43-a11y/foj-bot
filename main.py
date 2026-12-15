@@ -23,6 +23,7 @@ from bot import replay_cmd
 from bot import intelligence_cmd
 from bot import diagnostics_cmd
 from bot import timezone_cmd
+from bot import web_login
 
 load_dotenv()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -457,6 +458,11 @@ async def _post_init(app):
     app.bot_data["tasks"] = list(app.bot_data["worker_tasks"].values()) + [
         app.bot_data["watchdog_task"]
     ]
+    try:
+        from web.app import start_server
+        start_server(bot=app.bot)
+    except Exception as exc:
+        print(f"FOJ's Forge web server failed to start: {type(exc).__name__}: {exc}", flush=True)
     print(
         f"ðŸ”” outbox drain every {OUTBOX_POLL_SECONDS}s | "
         f"staged autoscan {'ON' if cfg.AUTO_SCAN_ENABLED else 'OFF'} "
@@ -481,6 +487,11 @@ async def _post_shutdown(app):
         store.close()
     from data.access_store import close_access_store
     close_access_store()
+    try:
+        from web.app import stop_server
+        stop_server()
+    except Exception:
+        pass
 
 
 def main():
@@ -539,6 +550,7 @@ def main():
     app.add_handler(CommandHandler("quality", diagnostics_cmd.quality_cmd))
     app.add_handler(CommandHandler("verify", diagnostics_cmd.verify_cmd))
     app.add_handler(CommandHandler("ask", ai_handler.ask_cmd))
+    app.add_handler(CommandHandler("login", web_login.login_cmd))
     app.add_handler(CommandHandler("report", intelligence_cmd.report_cmd))
     app.add_handler(CommandHandler("replay", replay_cmd.replay_cmd))
     app.add_handler(CommandHandler("nickname", ai_handler.nickname_cmd))

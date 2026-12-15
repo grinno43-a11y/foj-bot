@@ -20,3 +20,7 @@ openai>=1.12.0
 # where it happened to be installed already.
 pytest>=7.0.0
 rpyc>=6.0.0
+# FOJ's Forge — embedded web dashboard (FastAPI + uvicorn).
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+itsdangerous>=2.1.0

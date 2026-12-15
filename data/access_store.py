@@ -40,6 +40,15 @@ CREATE TABLE IF NOT EXISTS admin_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created
 ON admin_audit(created_at DESC);
+CREATE TABLE IF NOT EXISTS login_codes (
+    code TEXT PRIMARY KEY,
+    telegram_user_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_codes_user
+ON login_codes(telegram_user_id, expires_at);
 """
 
 
@@ -167,6 +176,89 @@ def recent_admin_actions(limit: int = 20) -> list[dict]:
             (max(1, min(int(limit), 100)),),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def close_access_store() -> None:
+    """Close the shared SQLite handle during graceful application shutdown."""
+    global _CONN
+    with _LOCK:
+        if _CONN is not None:
+            try:
+                _CONN.close()
+            finally:
+                _CONN = None
+
+
+# ============================================================
+# ONE-TIME WEB LOGIN CODES
+#
+# A Telegram user runs /login in the bot; the bot mints a short-lived
+# single-use code bound to that user's numeric Telegram ID. The web
+# login form verifies the code, resolves the user's current role, and
+# issues a signed session cookie. Codes are single-use and expire.
+# ============================================================
+LOGIN_CODE_TTL_SECONDS = 5 * 60          # a code is valid for 5 minutes
+_LOGIN_CODE_LENGTH = 8                   # 8-char, URL-safe, unambiguous
+_LOGIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+
+
+def issue_login_code(user_id: int) -> str:
+    """Mint a single-use code bound to the Telegram user. Old unused codes for
+    the same user are invalidated so exactly one live code exists at a time."""
+    import secrets
+    conn = _connection()
+    now = _now()
+    expires = now + timedelta(seconds=LOGIN_CODE_TTL_SECONDS)
+    for _ in range(5):
+        code = "".join(secrets.choice(_LOGIN_CODE_ALPHABET) for _ in range(_LOGIN_CODE_LENGTH))
+        with _LOCK, conn:
+            # One live code per user: burn any previous unused codes first.
+            conn.execute(
+                "UPDATE login_codes SET used=1 WHERE telegram_user_id=? AND used=0",
+                (int(user_id),),
+            )
+            try:
+                conn.execute(
+                    "INSERT INTO login_codes(code, telegram_user_id, expires_at, used, created_at) "
+                    "VALUES(?, ?, ?, 0, ?)",
+                    (code, int(user_id), _iso(expires), _iso(now)),
+                )
+                return code
+            except sqlite3.IntegrityError:
+                continue
+    raise RuntimeError("Could not mint a unique login code")
+
+
+def verify_login_code(code: str) -> dict | None:
+    """Redeem a code. Returns {user_id, role} on success, None on failure.
+
+    Single-use: a code is consumed whether or not the user's role is active,
+    so a redeemed-but-ineligible code must be re-issued by the bot.
+    """
+    conn = _connection()
+    now = _now()
+    with _LOCK, conn:
+        row = conn.execute(
+            "SELECT * FROM login_codes WHERE code=? AND used=0",
+            (str(code).strip().upper(),),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE login_codes SET used=1 WHERE code=?", (row["code"],))
+        try:
+            expires = datetime.fromisoformat(row["expires_at"])
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return None
+        if expires < now:
+            return None
+        user_id = int(row["telegram_user_id"])
+        from bot.services.access_control import role_for_user
+        role = role_for_user(user_id)
+        if role == "none":
+            return None
+        return {"user_id": user_id, "role": role}
 
 
 def close_access_store() -> None:
